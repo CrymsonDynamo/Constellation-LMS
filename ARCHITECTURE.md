@@ -6,9 +6,13 @@ Status: **plan v1.1 — refinement open (M0 scaffold on hold)** · Single class 
 
 ## 1. Design principles
 
-1. **Files are the API.** The agent authors courses as Markdown, JSON, and YAML files in a
-   mounted volume. No bespoke authoring UI — the agent's native tools (write, edit, validate)
-   are the authoring interface.
+1. **Files are the API — standardized baseline, universal escape hatch.** The agent authors
+   courses as Markdown, JSON, and YAML files in a mounted volume. No bespoke authoring UI —
+   the agent's native tools (write, edit, validate) are the authoring interface. Coursework
+   has a *standardized* baseline (pages pull from plain `.md`, quizzes/assignments are small
+   JSON with defaults doing the work), and a single escape-hatch directive (`::embed`) that
+   points at **any** custom HTML/JS element the agent authors for complex work. The baseline
+   is designed for minimum agent token spend; custom elements carry no baseline penalty (§4.6–4.8).
 2. **Rust for the host, anything for the coursework.** The server core is Rust: one static
    binary, ~10–20 MB container, fast boot, low memory — the "light container" goal. This does
    NOT constrain coursework: interactive pages (three.js simulations, custom labs) are
@@ -112,49 +116,49 @@ competency_fields:           # optional; radar chart appears only if defined
 
 ### 4.2 Readings/pages — `module.md`
 
-Markdown with YAML frontmatter; directives embed interactive elements *inside* a page:
+Markdown **with optional YAML frontmatter**. A bare `module.md` placed in a module directory
+is already a valid page — title from the first `#`, syllabus order from the directory name
+(`01-forces/`). Frontmatter exists only to deviate from those defaults. Directives embed
+elements *inside* a page:
 
 ```markdown
 ---
-type: page
-id: m01-l03
-title: "Newton's Laws"
-order: 1.3                 # syllabus position (drives dashboard order)
-fields: [kinematics, vectors]
-due: 2026-02-14T23:59      # optional (only if features.deadlines)
-read_tracking: true        # mark viewed/completed
+due: 2026-02-14T23:59          # only when features.deadlines: true
+fields: [kinematics, vectors]  # only when competency_fields configured
 ---
 
 # Newton's Laws
 …prose…
 
-::quiz{id="q-check-1"}          # short embedded check, appears inline here
-
-::interactive{src="assets/sims/pendulum.html", height=420}   # three.js sim, sandboxed iframe
+::quiz quiz-1.json             # short embedded check, inline right here
+::embed sims/pendulum.html     # custom element: ANY html/js asset, sandboxed iframe
+::embed sims/pendulum.html bridge   # …with the grading bridge granted (§4.7)
 ```
+
+Directive grammar: one line each. Bare `::name arg` is the canonical (token-cheapest) form;
+the full `::name{arg, key=value}` form only when a choice must be overridden.
 
 ### 4.3 Quizzes — `quiz-<id>.json`
 
+Short keys are canonical (token-cheap); long aliases are accepted by the schema:
+
 ```json
 {
-  "id": "q-check-1",
-  "title": "Check your understanding",
-  "attempts": 3,
+  "id": "quiz-1",
   "questions": [
-    { "id": "q1", "kind": "multiple_choice", "prompt": "…",
-      "choices": ["…", "…"], "answer": 1, "max_score": 1,
-      "fields": ["kinematics"] },
-    { "id": "q2", "kind": "numeric", "prompt": "…", "answer": 9.8,
-      "tolerance": 0.02, "max_score": 2, "fields": ["vectors"] },
-    { "id": "q3", "kind": "free_text", "review": "agent", "max_score": 5,
-      "fields": ["energy"] }
+    { "kind": "mcq",  "q": "…", "options": ["…", "…"], "answer": 1, "max": 1, "fields": ["kinematics"] },
+    { "kind": "num",  "q": "…", "answer": 9.8, "tol": 0.02, "max": 2, "fields": ["vectors"] },
+    { "kind": "tf",   "q": "…", "answer": true, "max": 1 },
+    { "kind": "text", "q": "…", "review": "agent", "max": 5, "fields": ["energy"] }
   ]
 }
 ```
 
-`kind`: `multiple_choice`, `true_false`, `numeric` (auto-graded). `review` kinds
-(`free_text`, `upload`) go to the agent review queue.
-**Every question carries `fields`** — the labels that feed the competency radar.
+`mcq` / `tf` / `num` auto-graded. `text` (and uploads) go to the agent review queue.
+`attempts` inherits from `course.yaml` unless overridden. Question `id`s are auto-assigned
+(`q1`, `q2`, …) — set them only when a stable reference is needed (e.g. bridge `grade()`).
+`fields` is optional per question and **inherits the page/assignment `fields`** when omitted
+(explicit beats inherited) — so tagging every question is never mandatory.
 
 ### 4.4 Assignments — `assignment-<id>.json`
 
@@ -177,12 +181,55 @@ read_tracking: true        # mark viewed/completed
 }
 ```
 
-### 4.5 Interactives & labs
+### 4.5 Interactives — the `::embed` escape hatch
 
-`assets/` is arbitrary static files — the agent may use any JS stack (three.js, p5, custom).
-Embedded via `::interactive` in a **sandboxed iframe** (`sandbox="allow-scripts"`, separate
-cookie-free path `/assets/`, strict CSP). Heavy/interactive coursework therefore never
-complicates the Rust core.
+`assets/` is arbitrary static files — the agent may use any JS stack (three.js, p5, a full
+custom HTML app). `::embed` serves it **as-is** in a **sandboxed iframe**
+(`sandbox="allow-scripts"`, cookie-free `/assets/` path, strict CSP). The Rust core never
+interprets custom elements — it hosts them. Heavy/interactive coursework therefore never
+complicates the core, and the baseline never constrains the complex work.
+
+### 4.6 Authoring tiers (baseline → escape hatch)
+
+- **Tier 0 — plain Markdown.** Drop `module.md` in a module dir → a page. Zero frontmatter,
+  zero ceremony. This covers readings and most coursework.
+- **Tier 1 — standard interactives.** A *closed, small vocabulary* of directives and JSON
+  files the server understands natively: `::quiz`, `::include`, `::lab`, quiz/assignment
+  JSON. Standardized, validated, auto-graded.
+- **Tier 2 — `::embed`.** Anything outside the vocabulary: one line points at any asset
+  ("a custom html page … that can be anything"). No schema beyond "the file exists".
+
+The vocabulary is deliberately small (quiz / embed / include / lab) so an agent can memorize
+the whole baseline from one cheatsheet page — `docs/authoring-cheatsheet.md`.
+
+### 4.7 The bridge (custom elements that participate in grading)
+
+`::embed sims/x.html bridge` injects a tiny JS API into the iframe via postMessage, so custom
+elements can act as real coursework without bespoke server code:
+
+```js
+constellation.user()                    // {id, name}
+constellation.complete()                // mark item complete
+constellation.grade(qid, score, max)    // auto-gradable result (fields from manifest)
+constellation.review(payload)           // push payload to the agent review queue
+```
+
+Four methods, frozen contract. Without `bridge`, embeds are fully static and sandboxed.
+
+### 4.8 Token-efficiency contract
+
+Explicit design requirement — an agent should author a full module in a few hundred tokens:
+
+- **Defaults everywhere; write only deviations.** No `type`/`id`/`title`/`order` frontmatter
+  unless differing from file-name/dir-name conventions.
+- **Convention-typing:** file name + extension declare item type (`module.md`,
+  `quiz-*.json`, `assignment-*.json`). No `kind` ceremony for pages.
+- **No index file:** the server walks the tree; `NN-` directory prefixes define syllabus
+  order. The agent never maintains a course map.
+- **One-page cheatsheet** is the only doc needed for the common case; full JSON Schemas stay
+  in `schemas/` for exactness. Short keys are canonical (§4.3).
+- **`constellation new page|quiz|assignment`** scaffolds minimal valid files.
+- **`::include`** reuses shared fragments instead of retyping them.
 
 ---
 
@@ -194,6 +241,7 @@ axum app :8080
 ├── render           Askama templates → dashboard, pages, quiz UI, radar SVG
 ├── quiz-engine      serve attempts, auto-grade MC/numeric/TF, record scores
 ├── grading          aggregate scores, late penalties, field rollups (radar)
+├── bridge           embed postMessage receiver (user/complete/grade/review)
 ├── uploads          multipart intake → /uploads/{assignment}/{submission_id}/
 ├── review-queue     pending human-review questions + uploads, exposed to agent API
 ├── auth             students: session cookie + argon2 passwords (students.yaml)
@@ -279,7 +327,7 @@ crates/
   constellation-server/    # axum app, engine, auth, uploads, templates/
   constellation-cli/       # validate, student admin, status
 schemas/                   # JSON Schema files (published contract for agents)
-docs/                      # this plan, format guides, agent playbook
+docs/                      # this plan, authoring cheatsheet, format guides, agent playbook
 deploy/                    # Dockerfile, docker-compose.yml, s6 services/
 examples/                  # a complete demo course (phy-101) in the format
 ```

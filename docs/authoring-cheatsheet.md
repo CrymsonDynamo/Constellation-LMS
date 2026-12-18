@@ -1,0 +1,88 @@
+# Constellation authoring cheatsheet (~1 page)
+
+Files placed correctly with correct names **are** the coursework. Everything else is optional.
+Shortest valid form is always the valid form.
+
+## Drop-in rules (no frontmatter required)
+
+```
+/courses/<NN-name>/module.md           → a page  (NN = syllabus order, title = first H1)
+/courses/<NN-name>/quiz-*.json         → quiz
+/courses/<NN-name>/assignment-*.json   → assignment
+/courses/<NN-name>/assets/…            → static files (served sandboxed, any content)
+/courses/_snippets/…                   → shared fragments (not items)
+```
+
+Frontmatter only when deviating from defaults:
+
+```markdown
+---
+due: 2026-03-02T23:59        # only when features.deadlines: true
+fields: [energy]             # only when competency_fields configured
+---
+```
+
+## Directives (one line, inside module.md)
+
+```
+::quiz quiz-1.json               inline embedded quiz
+::embed sims/pendulum.html       CUSTOM ELEMENT — any html/js asset, sandboxed iframe
+::embed sims/sim.html bridge     …with grading bridge granted (below)
+::lab http://localhost:8888      sidecar/Jupyter link on dashboard
+::include _snippets/units.md     paste shared fragment
+```
+
+Bare `::name arg` is canonical. Full `::name{arg, key=val}` only when overriding a choice.
+
+## Minimal quiz JSON
+
+```json
+{"id":"quiz-1","questions":[
+ {"kind":"mcq","q":"…","options":["a","b"],"answer":1,"max":1,"fields":["energy"]},
+ {"kind":"num","q":"…","answer":9.8,"tol":0.02,"max":2},
+ {"kind":"tf","q":"…","answer":true,"max":1},
+ {"kind":"text","q":"…","review":"agent","max":5,"fields":["lab_skills"]}
+]}
+```
+
+`mcq|tf|num` auto-graded; `text` → agent review queue. `attempts` inherits course.yaml.
+Question ids auto-assigned (`q1`…). `fields` inherit the page's when omitted.
+
+## Minimal assignment JSON
+
+```json
+{"id":"hw-3","title":"Report","review":"agent",
+ "submission":{"mode":"upload","accept":[".ipynb",".pdf"],"max_mb":20}}
+```
+
+Omit `submission` → no upload. Omit `due` → no deadline (default).
+
+## course.yaml essentials
+
+```yaml
+features: {uploads: true, dashboard_order: due_date}
+late_policy: {allowed: true, penalty_per_day: 0.05}
+competency_fields: [{id: energy, label: "Energy"}]   # omit → no radar
+```
+
+Students: `students.yaml` → `[{id: alice, name: "Alice", password: "***"}]`
+
+## Bridge API (inside `::embed … bridge` iframes)
+
+```js
+constellation.user()                          // {id, name}
+constellation.complete()                      // mark item complete
+constellation.grade("q1", score, max)         // submit auto-gradable result
+constellation.review(payload)                 // push payload to agent review queue
+```
+
+## Recipes
+
+- **In-page check** → write `module.md` + `quiz-1.json`, add `::quiz quiz-1.json`. Done.
+- **Interactive sim** → write `assets/sims/x.html` however you want (three.js via CDN import
+  is fine), embed with `::embed sims/x.html bridge`, report via `constellation.grade(...)`.
+- **Upload reviewed by agent** → assignment json with `submission.upload` + `review:"agent"`;
+  agent grades via `POST /api/v1/submissions/{id}/grade`.
+
+Anything not covered here: `schemas/` holds the strict contract; `constellation validate`
+reports exactly what is wrong, line by line.
