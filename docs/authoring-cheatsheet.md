@@ -60,12 +60,14 @@ Omit `submission` → no upload. Omit `due` → no deadline (default).
 ## course.yaml essentials
 
 ```yaml
-features: {uploads: true, dashboard_order: due_date}
+features: {uploads: true, dashboard_order: due_date, login: off}
 late_policy: {allowed: true, penalty_per_day: 0.05}
 competency_fields: [{id: energy, label: "Energy"}]   # omit → no radar
 ```
 
-Students: `students.yaml` → `[{id: alice, name: "Alice", password: "***"}]`
+Access is agent-configurable: `login: off` (no wall, one implicit class identity),
+`login: pin` (student id + `pin:` from students.yaml), `login: password` (argon2-hashed
+`password:` — the default when students.yaml exists).
 
 ## Bridge API (inside `::embed … bridge` iframes)
 

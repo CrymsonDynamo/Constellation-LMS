@@ -31,6 +31,8 @@ pub struct Features {
     pub attempts: Option<u32>,
     #[serde(default)]
     pub dashboard_order: Option<String>, // syllabus | due_date
+    #[serde(default)]
+    pub login: Option<String>, // off | pin | password (default: password if students.yaml present)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +49,8 @@ pub struct Student {
     pub name: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub pin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

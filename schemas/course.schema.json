@@ -21,7 +21,8 @@
         "deadlines": { "type": "boolean" },
         "uploads": { "type": "boolean" },
         "attempts": { "type": "integer", "minimum": 1 },
-        "dashboard_order": { "enum": ["syllabus", "due_date"] }
+        "dashboard_order": { "enum": ["syllabus", "due_date"] },
+        "login": { "enum": ["off", "pin", "password"] }
       }
     },
     "late_policy": {

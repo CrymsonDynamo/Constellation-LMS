@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -144,6 +145,10 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    set_login_mode(
+        outcome.config.as_ref().and_then(|c| c.features.login.as_deref()),
+        !outcome.students.is_empty(),
+    );
     let initial = if report.error_count() == 0 {
         Some(Arc::new(Snapshot { outcome }))
     } else {
@@ -193,6 +198,10 @@ async fn maybe_reload(st: &AppState) -> Option<Arc<Snapshot>> {
     let report = validate(&outcome, &st.0.root);
     if report.error_count() == 0 {
         let snap = Arc::new(Snapshot { outcome });
+        set_login_mode(
+            snap.outcome.config.as_ref().and_then(|c| c.features.login.as_deref()),
+            !snap.outcome.students.is_empty(),
+        );
         *st.0.snap.write().await = Some(snap.clone());
         return Some(snap);
     }
@@ -201,6 +210,25 @@ async fn maybe_reload(st: &AppState) -> Option<Arc<Snapshot>> {
 }
 
 // ---------- auth ----------
+
+// Access mode, refreshed with every snapshot: off | pin | password.
+static AUTH_OPEN: AtomicBool = AtomicBool::new(false);
+static PIN_MODE: AtomicBool = AtomicBool::new(false);
+
+fn login_mode_for(login: Option<&str>, has_students: bool) -> &'static str {
+    match login {
+        Some("off") => "off",
+        Some("pin") => "pin",
+        Some("password") => "password",
+        _ => if has_students { "password" } else { "off" },
+    }
+}
+
+fn set_login_mode(cfg_login: Option<&str>, has_students: bool) {
+    let mode = login_mode_for(cfg_login, has_students);
+    AUTH_OPEN.store(mode == "off", Ordering::Relaxed);
+    PIN_MODE.store(mode == "pin", Ordering::Relaxed);
+}
 
 fn hash_password(pw: &str) -> String {
     let salt = SaltString::generate(&mut OsRng);
@@ -220,6 +248,10 @@ fn verify_password(pw: &str, stored: &str) -> bool {
 }
 
 fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
+    if AUTH_OPEN.load(Ordering::Relaxed) {
+        // Login off: the whole container is one implicit class identity.
+        return Some(("guest".to_string(), "Class".to_string()));
+    }
     let token = jar.get("sid")?.value().to_string();
     let db = st.0.db.lock().unwrap();
     db.query_row(
@@ -230,51 +262,67 @@ fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
     .ok()
 }
 
-async fn login_page() -> Html<String> {
+async fn login_page() -> Response {
+    if AUTH_OPEN.load(Ordering::Relaxed) {
+        return Redirect::to("/").into_response();
+    }
+    let cred = if PIN_MODE.load(Ordering::Relaxed) { "PIN" } else { "Password" };
     Html(page_shell(
         "Sign in",
         None,
-        "<form method=post>\
+        &format!("<form method=post>\
            <label>Student id <input name=student></label>\
-           <label>Password <input name=password type=password></label>\
+           <label>{cred} <input name=password type=password></label>\
            <button>Sign in</button>\
-         </form>",
-    ))
+         </form>"),
+    )).into_response()
 }
 
 async fn login_post(State(st): State<AppState>, Form(fields): Form<HashMap<String, String>>) -> Response {
     let id = fields.get("student").cloned().unwrap_or_default();
     let pw = fields.get("password").cloned().unwrap_or_default();
-    let stored: Option<String> = {
-        let db = st.0.db.lock().unwrap();
-        db.query_row("SELECT pw_hash FROM students WHERE id = ?1", [&id], |r| r.get(0)).ok()
-    };
-    match stored {
-        Some(hash) if verify_password(&pw, &hash) => {
-            let token: String = {
-                let mut rng = rand::thread_rng();
-                let mut buf = [0u8; 24];
-                rng.fill_bytes(&mut buf);
-                buf.iter().map(|b| format!("{b:02x}")).collect()
-            };
-            {
-                let db = st.0.db.lock().unwrap();
-                db.execute("INSERT INTO sessions(token, student_id) VALUES (?1, ?2)", rusqlite::params![token, id]).ok();
-            }
-            let jar = CookieJar::new().add(
-                Cookie::build(("sid", token))
-                    .path("/")
-                    .http_only(true)
-                    .same_site(SameSite::Lax)
-                    .build(),
-            );
-            (jar, Redirect::to("/")).into_response()
-        }
-        _ => (
-            Html(page_shell("Sign in", None, "<p class=bad>Unknown student or wrong password.</p><form method=post><label>Student id <input name=student></label><label>Password <input name=password type=password></label><button>Sign in</button></form>")),
-        )
-            .into_response(),
+    if AUTH_OPEN.load(Ordering::Relaxed) {
+        return Redirect::to("/").into_response();
     }
+    let pin_mode = PIN_MODE.load(Ordering::Relaxed);
+    let authenticated = if pin_mode {
+        // PINs are short-lived agent-chosen codes: compared against config, not hashed.
+        maybe_reload(&st).await.map_or(false, |snap| {
+            snap.outcome.students.iter().any(|s| s.id == id && s.pin.as_deref() == Some(pw.as_str()))
+        })
+    } else {
+        let stored: Option<String> = {
+            let db = st.0.db.lock().unwrap();
+            db.query_row("SELECT pw_hash FROM students WHERE id = ?1", [&id], |r| r.get(0)).ok()
+        };
+        stored.map_or(false, |hash| verify_password(&pw, &hash))
+    };
+    if authenticated {
+        let token: String = {
+            let mut rng = rand::thread_rng();
+            let mut buf = [0u8; 24];
+            rng.fill_bytes(&mut buf);
+            buf.iter().map(|b| format!("{b:02x}")).collect()
+        };
+        {
+            let db = st.0.db.lock().unwrap();
+            db.execute("INSERT INTO sessions(token, student_id) VALUES (?1, ?2)", rusqlite::params![token, id]).ok();
+        }
+        let jar = CookieJar::new().add(
+            Cookie::build(("sid", token))
+                .path("/")
+                .http_only(true)
+                .same_site(SameSite::Lax)
+                .build(),
+        );
+        return (jar, Redirect::to("/")).into_response();
+    }
+    let (bad, cred) = if pin_mode { ("wrong PIN", "PIN") } else { ("wrong password", "Password") };
+    Html(page_shell(
+        "Sign in",
+        None,
+        &format!("<p class=bad>Unknown student or {bad}.</p><form method=post><label>Student id <input name=student></label><label>{cred} <input name=password type=password></label><button>Sign in</button></form>"),
+    )).into_response()
 }
 
 async fn logout(State(st): State<AppState>, jar: CookieJar) -> Response {
@@ -1747,6 +1795,10 @@ fn esc(s: &str) -> String {
 
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let nav = match student {
+        Some(name) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
+            "<nav><strong>{}</strong><span class=course>Constellation</span></nav>",
+            esc(name)
+        ),
         Some(name) => format!(
             "<nav><strong>{}</strong><span class=course>Constellation</span><form method=post action=/logout><button>Sign out</button></form></nav>",
             esc(name)

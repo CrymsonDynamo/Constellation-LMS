@@ -75,6 +75,13 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
     };
 
     if let Some(cfg) = config {
+        if let Some(lg) = &cfg.features.login {
+            if lg != "off" && lg != "pin" && lg != "password" {
+                push(&mut problems, "config/course.yaml".into(), Severity::Error, format!(
+                    "features.login must be 'off', 'pin' or 'password', got '{lg}'"
+                ));
+            }
+        }
         if let Some(order) = &cfg.features.dashboard_order {
             if order != "syllabus" && order != "due_date" {
                 push(&mut problems, "config/course.yaml".into(), Severity::Error, format!(

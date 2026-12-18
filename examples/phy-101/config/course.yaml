@@ -6,6 +6,8 @@ course:
 features:
   # deadlines are an agent opt-in — the agent turned them on for this course
   deadlines: true
+  # access control is an agent option: off | pin (id + PIN from students.yaml) | password
+  login: off
   uploads: true
   attempts: 2
   dashboard_order: syllabus
