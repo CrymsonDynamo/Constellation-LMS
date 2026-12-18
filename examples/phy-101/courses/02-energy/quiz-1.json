@@ -1,6 +1,7 @@
 {
   "id": "quiz-energy-1",
   "questions": [
-    { "kind": "num", "q": "Standard gravity on Earth (m/s²)?", "answer": 9.81, "tol": 0.1, "max": 2 }
+    { "kind": "num", "q": "Standard gravity on Earth (m/s²)?", "answer": 9.81, "tol": 0.1, "max": 2 },
+    { "kind": "text", "q": "In one paragraph, explain how the pendulum trades potential and kinetic energy. Why does the peak height slowly shrink in the real world?", "max": 5, "review": "agent" }
   ]
 }

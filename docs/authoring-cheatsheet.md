@@ -76,6 +76,11 @@ constellation.grade("q1", score, max)         // submit auto-gradable result
 constellation.review(payload)                 // push payload to agent review queue
 ```
 
+`constellation.*` is injected into the iframe's `<head>` before your code runs.
+Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
+best scores show on the dashboard. Text answers queue in `review_queue` (kind
+`text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
+
 ## Recipes
 
 - **In-page check** → write `module.md` + `quiz-1.json`, add `::quiz quiz-1.json`. Done.

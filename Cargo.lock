@@ -280,6 +280,8 @@ dependencies = [
  "pulldown-cmark",
  "rand",
  "rusqlite",
+ "serde_json",
+ "serde_yaml",
  "tokio",
 ]
 

@@ -1,6 +1,6 @@
 # Constellation LMS — Architecture & Plan
 
-Status: **Rust core locked by user · M1 SHIPPED** (M0: workspace, schemas, validate/new/status CLI, scratch image, phy-101 demo · M1: constellation-server — argon2 student auth w/ sessions, ordered dashboard, module.md rendering with ::include/::embed sandboxed iframes, path-safe asset serving, hot-reload with invalid-edit protection) · next: M2 quiz engine · plan v1.2
+Status: **Rust core locked by user · M2 SHIPPED** (M0: workspace/schemas/CLI/image · M1: auth, dashboard, page rendering, sandboxed embeds, hot-reload · M2: quiz engine — attempts + limits, mcq/tf/num auto-grading, text→review queue, `fields` inheritance captured per question, bridge API live: `::embed … bridge` injects `constellation.user/complete/grade/review` into `<head>`, parent relays postMessage to `/api/bridge/{dir}` storing completions/grades/reviews) · next: M3 deadlines + competency radar · plan v1.2
 
 ---
 

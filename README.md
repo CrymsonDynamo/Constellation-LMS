@@ -12,11 +12,12 @@ Constellation (Constellation LMS) is the primary project of the Constellation LM
 
 ## Status
 
-🚧 **M1 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
+🚧 **M2 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
 `new` / `status`), the `constellation-server` (student sign-in, syllabus dashboard,
-rendered pages with `::include` and sandboxed `::embed`, hot-reload), a multi-stage
+rendered pages with `::include` and sandboxed `::embed`, quiz engine with auto-grading +
+attempt limits + agent review queue + live bridge API, hot-reload), a multi-stage
 Dockerfile (final image ~0.6 MB), compose volumes, and a demo course at `examples/phy-101`.
-Quiz taking and grading arrive in M2.
+Deadlines and the competency radar arrive in M3.
 
 Quickstart:
 

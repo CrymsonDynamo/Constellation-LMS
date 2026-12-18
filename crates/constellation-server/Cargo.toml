@@ -17,4 +17,6 @@ axum-extra = { version = "0.10", features = ["cookie"] }
 pulldown-cmark = "0.13"
 rand = "0.8"
 anyhow = "1"
+serde_json.workspace = true
+serde_yaml.workspace = true
 clap.workspace = true
