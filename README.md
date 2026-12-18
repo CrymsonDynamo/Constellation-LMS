@@ -12,7 +12,21 @@ Constellation (Constellation LMS) is the primary project of the Constellation LM
 
 ## Status
 
-🚧 Project initializing — repository scaffolding only. Core architecture and framework design come next.
+🚧 **M0 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
+`new` / `status`), a multi-stage Dockerfile (final image ~0.6 MB), compose volumes, and a
+demo course at `examples/phy-101`. The course server arrives in M1.
+
+Quickstart:
+
+```bash
+cargo test                                                   # core validation tests
+cargo run -p constellation-cli -- validate --root examples/phy-101
+docker compose -f deploy/docker-compose.yml up --build       # validate inside the container
+```
+
+> macOS note: Docker Desktop may be denied access to `~/Desktop` (macOS privacy). Grant
+> Desktop access under Settings → Resources → File sharing, or mount volumes from a
+> non-protected path.
 
 ## Development
 

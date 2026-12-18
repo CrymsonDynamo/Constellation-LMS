@@ -1,6 +1,6 @@
 # Constellation LMS — Architecture & Plan
 
-Status: **plan v1.1 — refinement open (M0 scaffold on hold)** · Single class per container instance · Linux/Docker first
+Status: **Rust core locked by user · M0 SHIPPED** (workspace, schemas, `constellation` validate/new/status CLI, 0.6 MB scratch image, demo course `examples/phy-101`) · next: M1 server · plan v1.2
 
 ---
 

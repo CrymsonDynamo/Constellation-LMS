@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://constellation-lms/schemas/students.schema.json",
+  "title": "Constellation students.yaml (top-level list)",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["id"],
+    "properties": {
+      "id": { "type": "string" },
+      "name": { "type": "string" },
+      "password": { "type": "string" }
+    }
+  }
+}

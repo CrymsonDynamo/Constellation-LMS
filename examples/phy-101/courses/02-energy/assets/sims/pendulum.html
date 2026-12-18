@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Pendulum — Work & Energy</title>
+  <style>
+    body { margin: 0; background: #0b1020; color: #cbd5e1; font: 12px system-ui, sans-serif; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    // Undamped pendulum trading potential ↔ kinetic energy. No dependencies.
+    const c = document.getElementById('c');
+    const ctx = c.getContext('2d');
+    function resize() { c.width = innerWidth; c.height = innerHeight; }
+    resize();
+    addEventListener('resize', resize);
+
+    const g = 9.81, L = 1.0;
+    let th = 0.6, w = 0, last = performance.now();
+
+    function frame(now) {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      w += (-(g / L) * Math.sin(th)) * dt;
+      th += w * dt;
+
+      const R = Math.min(c.width, c.height) * 0.35;
+      const px = c.width / 2 + Math.sin(th) * R;
+      const py = c.height * 0.2 + Math.cos(th) * R;
+
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(c.width / 2, c.height * 0.2);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+      ctx.fillStyle = '#34d399';
+      ctx.beginPath();
+      ctx.arc(px, py, 10, 0, 7);
+      ctx.fill();
+
+      const ke = 0.5 * (L * w) ** 2, pe = g * L * (1 - Math.cos(th));
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`θ ≈ ${th.toFixed(2)} rad · KE ≈ ${ke.toFixed(2)} J/kg · PE ≈ ${pe.toFixed(2)} J/kg`, 12, 16);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    // If granted the bridge, mark the interactive complete after 10s.
+    if (window.constellation) setTimeout(() => constellation.complete(), 10000);
+  </script>
+</body>
+</html>

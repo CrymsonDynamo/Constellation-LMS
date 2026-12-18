@@ -1,0 +1,18 @@
+# M0 demo: the file → validate → container loop.
+# config/ and courses/ are the agent's authored volumes; uploads/ and data/ are the
+# runtime volumes that M1+ will fill (SQLite, submissions).
+services:
+  constellation:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    volumes:
+      - ../examples/phy-101/config:/constellation/config
+      - ../examples/phy-101/courses:/constellation/courses
+      - constellation-uploads:/constellation/uploads
+      - constellation-data:/constellation/data
+    command: ["validate", "--root", "/constellation"]
+
+volumes:
+  constellation-uploads:
+  constellation-data:

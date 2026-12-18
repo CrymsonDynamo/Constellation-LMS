@@ -1,0 +1,15 @@
+course:
+  id: phy-101
+  title: "Introduction to Mechanics"
+  term: "Self-paced"
+
+features:
+  # deadlines default OFF — open-ended self-run pacing
+  uploads: true
+  attempts: 2
+  dashboard_order: syllabus
+
+competency_fields:
+  - { id: kinematics, label: "Kinematics" }
+  - { id: energy, label: "Energy & Work" }
+  - { id: lab_skills, label: "Lab Technique" }

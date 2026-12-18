@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://constellation-lms/schemas/course.schema.json",
+  "title": "Constellation course.yaml",
+  "type": "object",
+  "required": ["course"],
+  "additionalProperties": false,
+  "properties": {
+    "course": {
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "term": { "type": "string" }
+      }
+    },
+    "features": {
+      "type": "object",
+      "properties": {
+        "deadlines": { "type": "boolean" },
+        "uploads": { "type": "boolean" },
+        "attempts": { "type": "integer", "minimum": 1 },
+        "dashboard_order": { "enum": ["syllabus", "due_date"] }
+      }
+    },
+    "late_policy": {
+      "type": "object",
+      "properties": {
+        "allowed": { "type": "boolean" },
+        "penalty_per_day": { "type": "number", "minimum": 0 },
+        "grace_hours": { "type": "number", "minimum": 0 }
+      }
+    },
+    "competency_fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" }
+        }
+      }
+    }
+  }
+}

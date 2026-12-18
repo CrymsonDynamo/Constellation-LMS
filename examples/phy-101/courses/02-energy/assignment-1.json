@@ -1,0 +1,7 @@
+{
+  "id": "hw-energy-1",
+  "title": "Pendulum lab report",
+  "fields": ["energy", "lab_skills"],
+  "review": "agent",
+  "submission": { "mode": "upload", "accept": [".ipynb", ".pdf"], "max_mb": 20, "max_files": 5 }
+}

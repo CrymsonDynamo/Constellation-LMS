@@ -1,0 +1,126 @@
+use serde::Deserialize;
+
+pub type Json = serde_json::Value;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CourseConfig {
+    pub course: CourseMeta,
+    #[serde(default)]
+    pub features: Features,
+    #[serde(default)]
+    pub late_policy: Option<Json>,
+    #[serde(default)]
+    pub competency_fields: Vec<CompetencyField>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CourseMeta {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub term: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Features {
+    #[serde(default)]
+    pub deadlines: bool,
+    #[serde(default)]
+    pub uploads: bool,
+    #[serde(default)]
+    pub attempts: Option<u32>,
+    #[serde(default)]
+    pub dashboard_order: Option<String>, // syllabus | due_date
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompetencyField {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Student {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuestionKind {
+    #[serde(rename = "mcq", alias = "multiple_choice")]
+    Mcq,
+    #[serde(rename = "tf", alias = "true_false")]
+    Tf,
+    #[serde(rename = "num", alias = "numeric")]
+    Num,
+    #[serde(rename = "text", alias = "free_text")]
+    Text,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Question {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: QuestionKind,
+    #[serde(rename = "q", alias = "prompt")]
+    pub prompt: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub answer: Option<Json>,
+    #[serde(default)]
+    pub tol: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub review: Option<String>,
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Quiz {
+    pub id: String,
+    #[serde(default)]
+    pub attempts: Option<u32>,
+    #[serde(default)]
+    pub questions: Vec<Question>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Submission {
+    #[serde(default = "default_mode")]
+    pub mode: String, // upload | answer | none
+    #[serde(default)]
+    pub accept: Vec<String>,
+    #[serde(default)]
+    pub max_mb: Option<u64>,
+    #[serde(default)]
+    pub max_files: Option<u32>,
+}
+
+fn default_mode() -> String {
+    "upload".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Assignment {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+    #[serde(default)]
+    pub submission: Option<Submission>,
+    #[serde(default)]
+    pub review: Option<String>, // agent | auto | none
+    #[serde(default)]
+    pub late_policy: Option<Json>,
+}
