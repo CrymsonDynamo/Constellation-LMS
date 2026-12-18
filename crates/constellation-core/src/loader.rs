@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::models::{Assignment, CourseConfig, Quiz, Student};
+use crate::models::{Assignment, CourseConfig, Quiz, DropGrade, Student};
 use crate::validate::{Problem, Severity};
 
 #[derive(Debug)]
@@ -41,6 +41,7 @@ pub struct ModuleDir {
 pub struct LoadOutcome {
     pub config: Option<CourseConfig>,
     pub students: Vec<Student>,
+    pub drop_grades: Vec<DropGrade>,
     pub config_problems: Vec<Problem>,
     pub modules: Vec<ModuleDir>,
 }
@@ -108,6 +109,32 @@ pub fn load_course(root: &Path) -> LoadOutcome {
             severity: Severity::Warning,
             message: "missing config/students.yaml (no students enrolled)".into(),
         });
+    }
+
+    // grades/*.json — grade drop files written by agents/backends (e.g. notebook watchers).
+    let grades_dir = root.join("grades");
+    if grades_dir.is_dir() {
+        let mut files: Vec<PathBuf> = fs::read_dir(&grades_dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect())
+            .unwrap_or_default();
+        files.sort();
+        for f in files {
+            if f.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let name = rel(root, &f);
+            match fs::read_to_string(&f)
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str::<DropGrade>(&t).map_err(|e| e.to_string()))
+            {
+                Ok(g) => out.drop_grades.push(g),
+                Err(e) => out.config_problems.push(Problem {
+                    file: name,
+                    severity: Severity::Error,
+                    message: format!("grade file must be one JSON object {{id, student, score, max, fields?, note?}}: {e}"),
+                }),
+            }
+        }
     }
 
     let courses_dir = root.join("courses");

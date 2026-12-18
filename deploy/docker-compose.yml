@@ -11,7 +11,19 @@ services:
       - ../examples/phy-101/courses:/constellation/courses
       - constellation-uploads:/constellation/uploads
       - constellation-data:/constellation/data
+      - ../examples/phy-101/grades:/constellation/grades   # grade drop files (agent/notebook-writer)
     command: ["validate", "--root", "/constellation"]
+
+  # Example watcher sidecar: any script that reads backend state and drops grade
+  # files. Drop your own script in tools/ and swap the command.
+  grade-writer:
+    image: python:3-slim
+    volumes:
+      - ../examples/phy-101/grades:/grades
+      - ../examples/phy-101/uploads:/uploads:ro
+    environment:
+      CLM_GRADES_DIR: /grades
+    command: ["python", "-c", "print('replace with your watcher script; see tools/clm_grade.py')"]
 
 volumes:
   constellation-uploads:

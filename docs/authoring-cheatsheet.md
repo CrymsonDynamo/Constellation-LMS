@@ -86,6 +86,20 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+## Grade drop files (backend/notebook → LMS, no API needed)
+
+Drop one JSON per grade into `grades/`:
+
+```json
+{"id": "pendulum-period", "student": "alice",
+ "score": 9, "max": 10, "fields": ["lab_skills"], "note": "period 2.01 s"}
+```
+
+`id` is the dedupe key — re-dropping updates, deleting removes. Hot-ingested on
+reload; feeds the radar, `/radar` table and `GET /api/v1/grades → drop_grades`.
+From a notebook cell or sidecar watcher: `from clm_grade import drop_grade, watch`
+(`tools/clm_grade.py`; set `CLM_GRADES_DIR` when in another container).
+
 ## Agent API (Bearer token = CONSTELLATION_AGENT_TOKEN env var)
 
 ```

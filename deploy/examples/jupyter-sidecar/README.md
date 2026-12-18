@@ -13,6 +13,7 @@ services:
     volumes:
       - ./course/config:/constellation/config
       - ./course/courses:/constellation/courses
+      - ./course/grades:/constellation/grades   # grade drop files
       - ./course/uploads:/constellation/uploads
       - ./course/data:/constellation/data
     environment:
@@ -23,11 +24,15 @@ services:
   jupyter:
     image: jupyter/scipy-notebook:latest
     ports: ["8888:8888"]
+    environment:
+      CLM_GRADES_DIR: /home/jovyan/grades
     volumes:
       # one shared volume = the lab workspace assignments are worked in
       - lab-data:/home/jovyan/work
       # make course files visible to notebooks if desired:
       - ./course/courses:/home/jovyan/course:ro
+      # grade drop files: notebooks write here via tools/clm_grade.py, LMS reads them
+      - ./course/grades:/home/jovyan/grades
 
 volumes:
   lab-data:

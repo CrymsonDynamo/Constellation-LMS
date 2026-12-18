@@ -53,6 +53,20 @@ pub struct Student {
     pub pin: Option<String>,
 }
 
+/// A grade written by an agent/backend (e.g. a notebook watcher script) into the
+/// course's grades/ directory. Hot-ingested: id is the dedupe key.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DropGrade {
+    pub id: String,
+    pub student: String,
+    pub score: f64,
+    pub max: f64,
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionKind {

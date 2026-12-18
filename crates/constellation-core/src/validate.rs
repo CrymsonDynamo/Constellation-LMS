@@ -28,6 +28,7 @@ pub struct Summary {
     pub embeds: usize,
     pub labs: usize,
     pub students: usize,
+    pub drop_grades: usize,
 }
 
 pub struct ValidationReport {
@@ -120,6 +121,21 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
     let mut assignment_ids: HashSet<String> = HashSet::new();
     let mut orders: HashSet<u32> = HashSet::new();
 
+    for g in &outcome.drop_grades {
+        summary.drop_grades += 1;
+        if g.id.trim().is_empty() {
+            push(&mut problems, "grades/".into(), Severity::Error, "grade file has empty id".into());
+        }
+        if g.max <= 0.0 {
+            push(&mut problems, "grades/".into(), Severity::Error, format!("grade '{}': max must be > 0", g.id));
+        }
+        if g.score < 0.0 {
+            push(&mut problems, "grades/".into(), Severity::Error, format!("grade '{}': score must be >= 0", g.id));
+        }
+        if g.score > g.max {
+            push(&mut problems, "grades/".into(), Severity::Warning, format!("grade '{}': score {} exceeds max {}", g.id, g.score, g.max));
+        }
+    }
     for m in &outcome.modules {
         problems.extend(m.problems.iter().cloned());
 

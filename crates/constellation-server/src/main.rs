@@ -124,6 +124,12 @@ fn main() -> anyhow::Result<()> {
            );
            CREATE TABLE IF NOT EXISTS submission_files(
              sub_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, rel_path TEXT NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS drop_grades(
+             id TEXT PRIMARY KEY, student_id TEXT NOT NULL,
+             score REAL NOT NULL, max REAL NOT NULL,
+             fields_json TEXT, note TEXT, source TEXT NOT NULL,
+             ingested_at INTEGER NOT NULL
            );",
     )?;
     ensure_column(&conn, "review_queue", "feedback");
@@ -202,6 +208,27 @@ async fn maybe_reload(st: &AppState) -> Option<Arc<Snapshot>> {
             snap.outcome.config.as_ref().and_then(|c| c.features.login.as_deref()),
             !snap.outcome.students.is_empty(),
         );
+        // Sync grade drop files (grades/*.json) into the DB; id is the dedupe key.
+        {
+            let db = st.0.db.lock().unwrap();
+            let ids: Vec<String> = snap.outcome.drop_grades.iter().map(|g| g.id.clone()).collect();
+            let existing: Vec<String> = db
+                .prepare("SELECT id FROM drop_grades")
+                .and_then(|mut q| Ok(q.query_map([], |r| r.get::<_, String>(0))?.flatten().collect()))
+                .unwrap_or_default();
+            for gone in existing.iter().filter(|e| !ids.contains(e)) {
+                db.execute("DELETE FROM drop_grades WHERE id = ?1", [&gone]).ok();
+            }
+            for g in &snap.outcome.drop_grades {
+                let fields_json = serde_json::to_string(&g.fields.clone().unwrap_or_default()).unwrap_or_else(|_| "[]".into());
+                db.execute(
+                    "INSERT INTO drop_grades(id, student_id, score, max, fields_json, note, source, ingested_at) \
+                     VALUES(?1,?2,?3,?4,?5,?6,'grades/',?7) \
+                     ON CONFLICT(id) DO UPDATE SET student_id=?2, score=?3, max=?4, fields_json=?5, note=?6",
+                    rusqlite::params![g.id, g.student, g.score, g.max, fields_json, g.note, now_ts()],
+                ).ok();
+            }
+        }
         *st.0.snap.write().await = Some(snap.clone());
         return Some(snap);
     }
@@ -1222,6 +1249,25 @@ fn field_aggregates(st: &AppState, snap: &Snapshot, sid: &str) -> Vec<(String, S
                 e.1 += max;
             }
         }
+        let mut s3b = db.prepare("SELECT fields_json, score, max FROM drop_grades WHERE student_id=?1").unwrap();
+        let drops = s3b
+            .query_map([sid], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))
+            .map(|rows| rows.flatten().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (fj, score, max) in drops {
+            let fields: Vec<String> = fj
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
+                .unwrap_or_default();
+            if fields.is_empty() {
+                continue;
+            }
+            for f in fields {
+                let e = agg.entry(f).or_insert((0.0, 0.0));
+                e.0 += score;
+                e.1 += max;
+            }
+        }
         let mut s3 = db.prepare("SELECT assignment_id, score, max FROM submissions WHERE student_id=?1 AND score IS NOT NULL").unwrap();
         let subs = s3
             .query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))
@@ -1320,7 +1366,7 @@ async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
     for (_, label, sc, mx) in &axes {
         body.push_str(&format!("<tr><td>{}</td><td>{:.1} / {:.1}</td></tr>", esc(label), sc, mx));
     }
-    body.push_str("</table><p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions. Fields with no graded work sit at 0.</p>");
+    body.push_str("</table><p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions, grade drop files (grades/*.json). Fields with no graded work sit at 0.</p>");
     Html(page_shell("Competency radar", Some(&name), &body)).into_response()
 }
 
@@ -1785,6 +1831,8 @@ async fn api_grades(State(st): State<AppState>, headers: HeaderMap) -> Response 
     if !agent_ok(&headers) {
         return agent_denied();
     }
+    // Refresh (and with it, sync grade drop files) before the snapshot.
+    let _ = maybe_reload(&st).await;
     let db = st.0.db.lock().unwrap();
     let mut s1 = db.prepare("SELECT quiz_id, student_id, attempt_no, score, auto_max, submitted_at FROM quiz_attempts ORDER BY student_id, quiz_id, attempt_no").unwrap();
     let attempts: Vec<JValue> = s1
@@ -1812,7 +1860,14 @@ async fn api_grades(State(st): State<AppState>, headers: HeaderMap) -> Response 
         .query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?})))
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default();
-    Json(json!({"students": students, "quiz_attempts": attempts, "submissions": submissions, "bridge_grades": bridge})).into_response()
+    let mut s5 = db.prepare("SELECT id, student_id, score, max, fields_json, note FROM drop_grades ORDER BY ingested_at DESC").unwrap();
+    let drops: Vec<JValue> = s5
+        .query_map([], |r| {
+            Ok(json!({"id": r.get::<_, String>(0)?, "student": r.get::<_, String>(1)?, "score": r.get::<_, f64>(2)?, "max": r.get::<_, f64>(3)?, "fields": serde_json::from_str::<JValue>(&r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "[]".into())).unwrap_or(JValue::Array(vec![])), "note": r.get::<_, Option<String>>(5)?}))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    Json(json!({"students": students, "quiz_attempts": attempts, "submissions": submissions, "bridge_grades": bridge, "drop_grades": drops})).into_response()
 }
 
 // ---------- shell ----------

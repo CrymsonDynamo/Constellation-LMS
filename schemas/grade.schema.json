@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://constellation-lms/schemas/grade.schema.json",
+  "title": "Constellation grades/<id>.json (single grade drop file)",
+  "type": "object",
+  "required": ["id", "student", "score", "max"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "description": "dedupe key; re-dropping updates, deleting removes" },
+    "student": { "type": "string", "description": "student id ('guest' when features.login is off)" },
+    "score": { "type": "number", "minimum": 0 },
+    "max": { "type": "number", "exclusiveMinimum": 0 },
+    "fields": { "type": "array", "items": { "type": "string" }, "description": "competency field ids for the radar" },
+    "note": { "type": "string" }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "pendulum-period",
+  "student": "guest",
+  "score": 9,
+  "max": 10,
+  "fields": ["lab_skills"],
+  "note": "measured period 2.01 s within tolerance (watcher script)"
+}
