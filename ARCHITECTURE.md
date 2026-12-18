@@ -1,0 +1,288 @@
+# Constellation LMS — Architecture & Plan
+
+Status: **planning agreed → pending M0 scaffold** · Single class per container instance · Linux/Docker first
+
+---
+
+## 1. Design principles
+
+1. **Files are the API.** The agent authors courses as Markdown, JSON, and YAML files in a
+   mounted volume. No bespoke authoring UI — the agent's native tools (write, edit, validate)
+   are the authoring interface.
+2. **Rust for the host, anything for the coursework.** The server core is Rust: one static
+   binary, ~10–20 MB container, fast boot, low memory — the "light container" goal. This does
+   NOT constrain coursework: interactive pages (three.js simulations, custom labs) are
+   **client-side static assets the agent authors freely**; Rust only serves and sandboxes them.
+   Rust never has to "understand" the heavy JS — it hosts it.
+3. **Everything configurable, nothing mandatory.** Deadlines, uploads, late policies, attempts,
+   competency fields, dashboard ordering — all optional feature flags in config. Omit a section
+   and the feature quietly doesn't exist.
+4. **The agent is a first-class API client.** Besides editing config files, the agent gets an
+   authenticated HTTP API and a CLI to validate course files, pull the review queue, and post
+   grades after reviewing uploads.
+5. **One container = one class.** No multi-tenancy, no orgs. Simplifies everything:
+   no course-switching, per-container volume, and auth model.
+
+---
+
+## 2. Stack decision
+
+| Layer | Choice | Why |
+|---|---|---|
+| Core server | **Rust (axum + tower)** | Single static binary, tiny image, async, no runtime deps |
+| Templating | Askama (server-rendered HTML) + small vanilla JS | No SPA build pipeline; light pages |
+| Storage | **SQLite** (`rusqlite`, bundled) | Zero external DB service; one file in `/data` |
+| Config formats | YAML (course/students) + JSON (quizzes/assignments) + Markdown (readings) | Agent-friendly, schema-validatable |
+| Validation | JSON Schema (draft 2020-12) + `schemars` | Agent gets precise validation errors |
+| Markdown engine | `pulldown-cmark` + custom directive parser | For `::quiz{...}` / `::interactive{...}` embeds |
+| Radar chart | Hand-rolled inline SVG (small Rust-generated polygon) | Avoids Chart.js dependency; trivial math |
+| Process supervision | s6-overlay | Share container with JupyterLab / custom lab sidecars |
+| Runtime image | Multi-stage build → `distroless/static` (musl static link) | <30 MB, no shell, supply-chain safe |
+
+Fallback note: if Rust ever blocks a feature, the escape hatch is a sidecar process (e.g. a
+Python/Node lab service) sharing the container — not rewriting the core.
+
+---
+
+## 3. Volume layout (the agent's workspace)
+
+```
+/config                  # agent-generated, hot-reloaded
+  course.yaml            # course meta, feature flags, competency fields
+  students.yaml          # roster (agent-managed)
+/courses                 # course content tree (agent-authored)
+  <module-id>/
+    module.md            # a reading/page, YAML frontmatter + ::directives
+    quiz-<id>.json       # standalone quiz or embedded check
+    assignment-<id>.json # assignment definition
+    assets/              # static files: images, three.js sims, html/js
+/uploads                 # student submissions, keyed by assignment
+/data                    # SQLite DB (grades, attempts, sessions)
+```
+
+Everything under `/config` and `/courses` is watched (inotify): the server validates on change
+and hot-reloads. Bad files never break the running course — the previous good version stays
+live and errors are surfaced to the agent via `constellation validate` and `/api/v1/validation`.
+
+---
+
+## 4. Course content model
+
+### 4.1 `course.yaml`
+
+```yaml
+course:
+  id: phy-101
+  title: "Introduction to Mechanics"
+  term: "Fall 2026"
+
+features:
+  deadlines: true            # omit/false → no due dates anywhere
+  uploads: true              # student upload flow enabled
+  attempts: 2                # default quiz attempts (per-quiz override)
+  dashboard_order: syllabus  # syllabus | due_date
+
+late_policy:                 # optional, global default; per-item override
+  allowed: true
+  penalty_per_day: 0.05
+  grace_hours: 6
+
+competency_fields:           # optional; radar chart appears only if defined
+  - { id: kinematics, label: "Kinematics" }
+  - { id: energy,     label: "Energy & Work" }
+  - { id: vectors,    label: "Vectors" }
+  - { id: lab_skills, label: "Lab Technique" }
+```
+
+### 4.2 Readings/pages — `module.md`
+
+Markdown with YAML frontmatter; directives embed interactive elements *inside* a page:
+
+```markdown
+---
+type: page
+id: m01-l03
+title: "Newton's Laws"
+order: 1.3                 # syllabus position (drives dashboard order)
+fields: [kinematics, vectors]
+due: 2026-02-14T23:59      # optional (only if features.deadlines)
+read_tracking: true        # mark viewed/completed
+---
+
+# Newton's Laws
+…prose…
+
+::quiz{id="q-check-1"}          # short embedded check, appears inline here
+
+::interactive{src="assets/sims/pendulum.html", height=420}   # three.js sim, sandboxed iframe
+```
+
+### 4.3 Quizzes — `quiz-<id>.json`
+
+```json
+{
+  "id": "q-check-1",
+  "title": "Check your understanding",
+  "attempts": 3,
+  "questions": [
+    { "id": "q1", "kind": "multiple_choice", "prompt": "…",
+      "choices": ["…", "…"], "answer": 1, "max_score": 1,
+      "fields": ["kinematics"] },
+    { "id": "q2", "kind": "numeric", "prompt": "…", "answer": 9.8,
+      "tolerance": 0.02, "max_score": 2, "fields": ["vectors"] },
+    { "id": "q3", "kind": "free_text", "review": "agent", "max_score": 5,
+      "fields": ["energy"] }
+  ]
+}
+```
+
+`kind`: `multiple_choice`, `true_false`, `numeric` (auto-graded). `review` kinds
+(`free_text`, `upload`) go to the agent review queue.
+**Every question carries `fields`** — the labels that feed the competency radar.
+
+### 4.4 Assignments — `assignment-<id>.json`
+
+```json
+{
+  "id": "hw-04",
+  "type": "assignment",
+  "title": "Pendulum lab report",
+  "order": 4,
+  "fields": ["energy", "lab_skills"],
+  "due": "2026-02-20T23:59",
+  "late_policy": { "allowed": false },
+  "submission": {
+    "mode": "upload",                  # upload | answer | none (read-only item)
+    "accept": [".ipynb", ".pdf"],
+    "max_mb": 20,
+    "max_files": 5
+  },
+  "review": "agent"                    # agent | auto (if quiz-style) | none
+}
+```
+
+### 4.5 Interactives & labs
+
+`assets/` is arbitrary static files — the agent may use any JS stack (three.js, p5, custom).
+Embedded via `::interactive` in a **sandboxed iframe** (`sandbox="allow-scripts"`, separate
+cookie-free path `/assets/`, strict CSP). Heavy/interactive coursework therefore never
+complicates the Rust core.
+
+---
+
+## 5. Server internals (`constellation-server`)
+
+```
+axum app :8080
+├── course-engine    parse+watch /config /courses; JSON-Schema validate; hot reload
+├── render           Askama templates → dashboard, pages, quiz UI, radar SVG
+├── quiz-engine      serve attempts, auto-grade MC/numeric/TF, record scores
+├── grading          aggregate scores, late penalties, field rollups (radar)
+├── uploads          multipart intake → /uploads/{assignment}/{submission_id}/
+├── review-queue     pending human-review questions + uploads, exposed to agent API
+├── auth             students: session cookie + argon2 passwords (students.yaml)
+│                    agent: bearer token (config) → /api/v1/* only
+└── api (agent)      see §8
+```
+
+DB (SQLite): `students`, `items`, `item_progress`, `attempts`, `question_scores
+(user, question, field, score, max_score)`, `submissions (status: pending_review|graded|returned)`,
+`grades`.
+
+---
+
+## 6. Grades & competency radar
+
+- Every graded question/submission writes `question_scores` rows tagged with its `fields`.
+- Radar per student: for each configured competency field,
+  `mastery = Σ score / Σ max_score` over all tagged items (items tagged with multiple fields
+  contribute to each). Unattempted work counts against you (max_score accumulates) — deadline
+  pressure shows up in the shape.
+- Rendered as inline SVG polygon on the student dashboard (self-view) and the class overview
+  (agent/admin view, per-student overlay). No chart library.
+- Radar only renders if `competency_fields` is configured — fully optional.
+
+## 7. Deadlines & dashboard
+
+- `due` is per-item and only honored when `features.deadlines: true`.
+- Dashboard: ordered list of all items — by `order` (syllabus) or by `due` — with state chips:
+  *upcoming · due-soon · overdue · submitted · awaiting-review · graded*, plus countdowns.
+- Late policy applied automatically (penalty %, grace, or hard block) when submitting.
+
+## 8. Agent interface
+
+**File-based (authoring):** edit `/config` + `/courses`; server hot-reloads valid changes.
+
+**CLI (`constellation-cli`, in-container):**
+```
+constellation validate /courses        # JSON-Schema validation, non-zero exit + line errors
+constellation student add|list|remove
+constellation status                   # DB/course health
+```
+
+**HTTP agent API (bearer token):**
+```
+GET  /api/v1/validation                # latest file-validation report
+GET  /api/v1/reviews?status=pending    # upload queue + free_text answers to review
+GET  /api/v1/submissions/{id}          # files + metadata
+POST /api/v1/submissions/{id}/grade    # {score, feedback, fields?}
+POST /api/v1/grades                    # manual adjustments
+GET  /api/v1/class/roster?fields=…     # gradebook + radar aggregates
+```
+
+The reviewing agent (e.g. this one) polls the queue, reads submissions from `/uploads`, and
+posts scores — the loop is fully automated after the agent defines the course.
+
+## 9. Container & sidecars
+
+- Multi-stage Dockerfile: `rust:alpine` build (musl static) → `distroless/static`, s6-overlay.
+- **One container, supervised processes**: `constellation-server` always; sidecars declared in
+  compose/profile (`jupyter-lab`, custom lab tooling) — s6 keeps them all alive, shared volume
+  access, shared network namespace. Jupyter links surface on the dashboard as `::lab{url=…}`
+  items.
+- docker-compose example mounts the four volumes (`./config ./courses ./uploads ./data`), so
+  the agent's file edits and the container's state both live on the host filesystem.
+
+## 10. Security notes
+
+- Interactives: iframe sandbox + CSP + cookie-free asset origin (student-authored-adjacent JS
+  can't touch sessions).
+- Uploads: extension/size caps, stored outside the web root, served only to the reviewing
+  agent/admin token.
+- Students see only their own grades/submissions; agent token is the only cross-student client.
+- No outbound network needed by the core server at runtime.
+
+## 11. Repository layout (planned)
+
+```
+Cargo.toml                 # workspace
+crates/
+  constellation-core/      # schemas (schemars), course model, grading, radar math
+  constellation-server/    # axum app, engine, auth, uploads, templates/
+  constellation-cli/       # validate, student admin, status
+schemas/                   # JSON Schema files (published contract for agents)
+docs/                      # this plan, format guides, agent playbook
+deploy/                    # Dockerfile, docker-compose.yml, s6 services/
+examples/                  # a complete demo course (phy-101) in the format
+```
+
+## 12. Milestones
+
+| Phase | Deliverable | Proves |
+|---|---|---|
+| **M0** | Cargo workspace, schemas, `constellation validate`, Dockerfile + compose, volumes | file→validate→container loop |
+| **M1** | Course load + hot reload, students.yaml auth, ordered dashboard, reading pages | course is browsable |
+| **M2** | Quiz engine: embedded + standalone, auto-grading, attempts, scores in SQLite | interactive coursework |
+| **M3** | Deadlines/late policy, field rollups, radar SVG, due-date dashboard ordering | grading + competency |
+| **M4** | Uploads, review queue, agent API grade posting | agent-in-the-loop grading |
+| **M5** | Sandboxed interactives, `::lab` sidecar integration (Jupyter compose profile) | heavy coursework + shared container |
+
+Each phase ships demoable inside Docker on Linux (built/run locally first via `docker compose up`).
+
+---
+
+## Open decisions (current defaults)
+
+- Student login: named accounts from `students.yaml` with password (argon2) — no self-signup.
+- Quiz UI: server-rendered forms (no SPA). Revisit only if interactives demand it.
+- Radar weighting: flat per-question weights; `weight` field available later if needed.
