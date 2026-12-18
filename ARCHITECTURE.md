@@ -1,6 +1,6 @@
 # Constellation LMS — Architecture & Plan
 
-Status: **planning agreed → pending M0 scaffold** · Single class per container instance · Linux/Docker first
+Status: **plan v1.1 — refinement open (M0 scaffold on hold)** · Single class per container instance · Linux/Docker first
 
 ---
 
@@ -22,6 +22,22 @@ Status: **planning agreed → pending M0 scaffold** · Single class per containe
    grades after reviewing uploads.
 5. **One container = one class.** No multi-tenancy, no orgs. Simplifies everything:
    no course-switching, per-container volume, and auth model.
+6. **No baked-in academic time conventions.** The core does NOT assume class periods,
+   weekly recitation cadence, credit weights, semester units, or term calendars. An item's
+   `due` is a plain free-form timestamp the agent defines — or omits entirely. Self-run
+   courses default to open-ended pacing; strict deadlines are a per-course agent *choice*,
+   never a framework demand. `course.term` is a decorative label, nothing parses it.
+7. **Extension, not integration.** The LMS is a standalone service that an agent *augments*,
+   not a component fused into an agent runtime. Every interface is generic and
+   agent-agnostic: mounted files, published JSON Schemas, plain REST, a CLI. Any agent —
+   or a human — can author a course, drain the review queue, and post grades. The reviewing
+   agent is a swappable API client, never a dependency of the server.
+
+### Non-goals (unless an agent explicitly opts in via sidecars/extensions)
+- No LTI / SCORM / xAPI / standards-compliance machinery.
+- No attendance tracking, credit-hour logic, or institutional grading scales beyond simple
+  score/max aggregation.
+- No coupling to Hermes or any specific agent framework.
 
 ---
 
@@ -74,10 +90,10 @@ live and errors are surfaced to the agent via `constellation validate` and `/api
 course:
   id: phy-101
   title: "Introduction to Mechanics"
-  term: "Fall 2026"
+  term: "Fall 2026"        # optional display label; no calendar semantics
 
 features:
-  deadlines: true            # omit/false → no due dates anywhere
+  deadlines: false           # default OFF: open-ended self-run pacing; agent may enable
   uploads: true              # student upload flow enabled
   attempts: 2                # default quiz attempts (per-quiz override)
   dashboard_order: syllabus  # syllabus | due_date
@@ -204,7 +220,9 @@ DB (SQLite): `students`, `items`, `item_progress`, `attempts`, `question_scores
 
 ## 7. Deadlines & dashboard
 
-- `due` is per-item and only honored when `features.deadlines: true`.
+- `due` is per-item, a plain free-form local timestamp, only honored when
+  `features.deadlines: true`. No academic calendar semantics anywhere — the agent may space
+  work weekly, use milestone dates, or leave everything open-ended (the self-run default).
 - Dashboard: ordered list of all items — by `order` (syllabus) or by `due` — with state chips:
   *upcoming · due-soon · overdue · submitted · awaiting-review · graded*, plus countdowns.
 - Late policy applied automatically (penalty %, grace, or hard block) when submitting.
