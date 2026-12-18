@@ -1,6 +1,6 @@
 # Constellation LMS — Architecture & Plan
 
-Status: **Rust core locked by user · M0 SHIPPED** (workspace, schemas, `constellation` validate/new/status CLI, 0.6 MB scratch image, demo course `examples/phy-101`) · next: M1 server · plan v1.2
+Status: **Rust core locked by user · M1 SHIPPED** (M0: workspace, schemas, validate/new/status CLI, scratch image, phy-101 demo · M1: constellation-server — argon2 student auth w/ sessions, ordered dashboard, module.md rendering with ::include/::embed sandboxed iframes, path-safe asset serving, hot-reload with invalid-edit protection) · next: M2 quiz engine · plan v1.2
 
 ---
 

@@ -5,10 +5,11 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --bin constellation
+RUN cargo build --release
 
 FROM scratch
 COPY --from=build /src/target/release/constellation /usr/local/bin/constellation
+COPY --from=build /src/target/release/constellation-server /usr/local/bin/constellation-server
 COPY schemas /opt/constellation/schemas
 ENTRYPOINT ["/usr/local/bin/constellation"]
 CMD ["--help"]

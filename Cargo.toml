@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/constellation-core",
     "crates/constellation-cli",
+    "crates/constellation-server",
 ]
 
 [workspace.dependencies]

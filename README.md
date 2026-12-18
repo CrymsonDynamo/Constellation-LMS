@@ -12,15 +12,18 @@ Constellation (Constellation LMS) is the primary project of the Constellation LM
 
 ## Status
 
-🚧 **M0 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
-`new` / `status`), a multi-stage Dockerfile (final image ~0.6 MB), compose volumes, and a
-demo course at `examples/phy-101`. The course server arrives in M1.
+🚧 **M1 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
+`new` / `status`), the `constellation-server` (student sign-in, syllabus dashboard,
+rendered pages with `::include` and sandboxed `::embed`, hot-reload), a multi-stage
+Dockerfile (final image ~0.6 MB), compose volumes, and a demo course at `examples/phy-101`.
+Quiz taking and grading arrive in M2.
 
 Quickstart:
 
 ```bash
 cargo test                                                   # core validation tests
 cargo run -p constellation-cli -- validate --root examples/phy-101
+cargo run -p constellation-server -- --root examples/phy-101 # http://127.0.0.1:3000 (alice / demo123)
 docker compose -f deploy/docker-compose.yml up --build       # validate inside the container
 ```
 
