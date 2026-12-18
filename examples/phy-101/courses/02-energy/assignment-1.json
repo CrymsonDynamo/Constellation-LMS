@@ -1,6 +1,7 @@
 {
   "id": "hw-energy-1",
   "title": "Pendulum lab report",
+  "due": "2026-12-27T23:59",
   "fields": ["energy", "lab_skills"],
   "review": "agent",
   "submission": { "mode": "upload", "accept": [".ipynb", ".pdf"], "max_mb": 20, "max_files": 5 }

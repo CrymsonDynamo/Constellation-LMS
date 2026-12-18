@@ -4,10 +4,16 @@ course:
   term: "Self-paced"
 
 features:
-  # deadlines default OFF — open-ended self-run pacing
+  # deadlines are an agent opt-in — the agent turned them on for this course
+  deadlines: true
   uploads: true
   attempts: 2
   dashboard_order: syllabus
+
+late_policy:
+  allowed: true
+  penalty_per_day: 0.05
+  grace_hours: 0
 
 competency_fields:
   - { id: kinematics, label: "Kinematics" }

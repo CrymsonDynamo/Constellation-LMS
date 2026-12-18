@@ -28,3 +28,9 @@ data/local/
 
 # Rust
 target/
+
+# local runtime artifacts (agent-owned demo state)
+uploads/
+clm.keys
+server_run.py
+server_late.py

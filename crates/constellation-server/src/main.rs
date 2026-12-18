@@ -16,8 +16,8 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use axum::extract::{Form, Json, Path as AxPath, State};
-use axum::http::header;
+use axum::extract::{Form, Json, Multipart, Path as AxPath, Query as AxQuery, State};
+use axum::http::{header, HeaderMap};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -29,8 +29,8 @@ use rusqlite::Connection;
 use serde_json::{json, Value as JValue};
 use tokio::sync::RwLock;
 
-use constellation_core::models::{Question, QuestionKind};
-use constellation_core::{load_course, validate, Item, LoadOutcome, Page};
+use constellation_core::models::{Assignment, Question, QuestionKind};
+use constellation_core::{load_course, validate, Directive, Item, LoadOutcome, ModuleDir, Page};
 
 #[derive(Parser)]
 #[command(name = "constellation-server", about = "Serve a Constellation course (single class per instance)")]
@@ -60,6 +60,19 @@ fn now_ts() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn ensure_column(db: &rusqlite::Connection, table: &str, column: &str) {
+    let has: bool = db
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut s| {
+            let names: Vec<String> = s.query_map([], |r| r.get::<_, String>(1))?.flatten().collect();
+            Ok(names.iter().any(|n| n == column))
+        })
+        .unwrap_or(false);
+    if !has {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), []).ok();
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -102,8 +115,17 @@ fn main() -> anyhow::Result<()> {
              student_id TEXT NOT NULL, dir TEXT NOT NULL, src TEXT NOT NULL,
              qid TEXT NOT NULL, score REAL NOT NULL, max REAL NOT NULL,
              created_at INTEGER NOT NULL
+           );
+           CREATE TABLE IF NOT EXISTS submissions(
+             id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, student_id TEXT NOT NULL,
+             created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+             score REAL, max REAL, feedback TEXT, payload_json TEXT
+           );
+           CREATE TABLE IF NOT EXISTS submission_files(
+             sub_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, rel_path TEXT NOT NULL
            );",
     )?;
+    ensure_column(&conn, "review_queue", "feedback");
 
     let outcome = load_course(&root);
     let report = validate(&outcome, &root);
@@ -142,6 +164,14 @@ fn main() -> anyhow::Result<()> {
         .route("/", get(dashboard))
         .route("/m/{dir}", get(module_page))
         .route("/m/{dir}/quiz/{stem}", get(quiz_show).post(quiz_submit))
+        .route("/m/{dir}/assignment/{stem}", get(assignment_show).post(upload_post))
+        .route("/radar", get(radar_page))
+        .route("/api/v1/review-queue", get(api_review_queue))
+        .route("/api/v1/review-queue/{id}/grade", post(api_review_grade))
+        .route("/api/v1/submissions", get(api_submissions))
+        .route("/api/v1/submissions/{id}/grade", post(api_submission_grade))
+        .route("/api/v1/radar/{sid}", get(api_radar))
+        .route("/api/v1/grades", get(api_grades))
         .route("/assets/{dir}/{*rest}", get(asset))
         .route("/bridge/{dir}/{*rest}", get(bridge_asset))
         .route("/api/bridge/{dir}", post(api_bridge))
@@ -294,65 +324,153 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         map
     };
 
-    let mut body = String::new();
-    body.push_str(&format!("<h1>{}</h1>", esc(&cfg.course.title)));
-    if let Some(term) = &cfg.course.term {
-        body.push_str(&format!("<p class=term>{}</p>", esc(term)));
-    }
-    body.push_str("<ol class=syllabus>");
-    for m in &snap.outcome.modules {
-        body.push_str(&format!("<li><div class=modname>{}</div><ul>", esc(&m.name)));
-        for item in &m.items {
-            match item {
-                Item::Page(p) => body.push_str(&format!(
-                    "<li><a href=/m/{}>{}</a></li>",
-                    esc(&m.name),
-                    esc(&p.title)
-                )),
-                Item::Quiz { file, parsed } => {
-                    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or(&parsed.id);
-                    let score_html = match scores.get(&parsed.id) {
-                        Some((used, best, max)) => format!(
-                            " <span class=score>{used} attempt{} · best {:.1}/{:.0}</span>",
-                            if *used == 1 { "" } else { "s" },
-                            best,
-                            max
-                        ),
-                        None => " <span class=score>not attempted</span>".to_string(),
-                    };
-                    body.push_str(&format!(
+    let now = now_iso();
+    let completions: Vec<(String, String)> = {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db.prepare("SELECT dir, src FROM embed_completions WHERE student_id=?1").unwrap();
+        s.query_map([&sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+
+    // Coursework itself stays off the dashboard: the module header links to it.
+    let item_html = |m: &ModuleDir, item: &Item| -> (Option<String>, Option<String>) {
+        match item {
+            Item::Page(_) => (None, None),
+            Item::Quiz { file, parsed } => {
+                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or(&parsed.id);
+                let score_html = match scores.get(&parsed.id) {
+                    Some((used, best, max)) => format!(
+                        " <span class=score>{used} attempt{} · best {:.1}/{:.0}</span>",
+                        if *used == 1 { "" } else { "s" },
+                        best,
+                        max
+                    ),
+                    None => " <span class=score>not attempted</span>".to_string(),
+                };
+                (
+                    None,
+                    Some(format!(
                         "<li><span class=badge>quiz</span> <a href=\"/m/{}/quiz/{}\">{}</a>{}</li>",
                         esc(&m.name),
                         esc(stem),
                         esc(&parsed.id),
                         score_html
-                    ));
-                }
-                Item::Assignment { parsed: a, .. } => {
-                    let title = a.title.as_deref().unwrap_or(&a.id);
-                    let due_html = match (cfg.features.deadlines, &a.due) {
-                        (true, Some(d)) => format!(" <span class=due>due {}</span>", esc(d)),
-                        _ => String::new(),
-                    };
-                    let upload = if a.submission.as_ref().is_some_and(|s| s.mode == "upload") {
-                        " <span class=badge>upload</span>"
-                    } else {
-                        ""
-                    };
-                    body.push_str(&format!("<li>{}{}{}</li>", esc(title), upload, due_html));
-                }
+                    )),
+                )
+            }
+            Item::Assignment { file, parsed: a } => {
+                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or(&a.id);
+                let title = a.title.as_deref().unwrap_or(&a.id);
+                let due_html = match (cfg.features.deadlines, &a.due) {
+                    (true, Some(d)) => {
+                        if d.as_str() < now.as_str() {
+                            format!(" <span class=overdue>overdue — was due {}</span>", esc(d))
+                        } else {
+                            format!(" <span class=due>due {}</span>", esc(d))
+                        }
+                    }
+                    _ => String::new(),
+                };
+                let upload = if a.submission.as_ref().is_some_and(|s| s.mode == "upload") {
+                    " <span class=badge>upload</span>"
+                } else {
+                    ""
+                };
+                (
+                    if cfg.features.deadlines { a.due.clone() } else { None },
+                    Some(format!(
+                        "<li><span class=badge>assignment</span> <a href=\"/m/{}/assignment/{}\">{}</a>{}{}</li>",
+                        esc(&m.name),
+                        esc(stem),
+                        esc(title),
+                        upload,
+                        due_html
+                    )),
+                )
             }
         }
-        body.push_str("</ul></li>");
+    };
+
+    let labs_of = |m: &ModuleDir| -> Vec<String> {
+        m.items
+            .iter()
+            .find_map(|i| {
+                if let Item::Page(p) = i {
+                    Some(
+                        p.directives
+                            .iter()
+                            .filter_map(|d| if let Directive::Lab { url, .. } = d { Some(url.clone()) } else { None })
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
+    };
+
+    let mut body = String::new();
+    body.push_str(&format!("<h1>{}</h1>", esc(&cfg.course.title)));
+    if let Some(term) = &cfg.course.term {
+        body.push_str(&format!("<p class=term>{}</p>", esc(term)));
     }
-    body.push_str("</ol>");
+
+    if cfg.features.dashboard_order.as_deref() == Some("due_date") {
+        // Flatten everything and sort by due date (undated work keeps syllabus order, last).
+        let mut flat: Vec<((u8, String, usize, usize), String)> = Vec::new();
+        for (mi, m) in snap.outcome.modules.iter().enumerate() {
+            for (ii, item) in m.items.iter().enumerate() {
+                let (due, html) = item_html(m, item);
+                let Some(html) = html else { continue };
+                let key = match &due {
+                    Some(d) => (0u8, d.clone()),
+                    None => (1u8, String::new()),
+                };
+                flat.push(((key.0, key.1, mi, ii), html.replace("<li>", &format!("<li><span class=chip>{}</span> ", esc(&m.name)))));
+            }
+        }
+        flat.sort_by(|a, b| a.0.cmp(&b.0));
+        body.push_str("<ul class=syllabus>");
+        for (_, html) in flat {
+            body.push_str(&html);
+        }
+        body.push_str("</ul>");
+    } else {
+        body.push_str("<ol class=syllabus>");
+        for m in &snap.outcome.modules {
+            let done = completions.iter().filter(|(d, _)| *d == m.name).count();
+            let done_html = if done > 0 {
+                format!(" <span class=ok>✓ {done} interactive{} completed</span>", if done == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            };
+            body.push_str(&format!(
+                "<li><div class=modname><a href=/m/{}>{}</a>{}</div><ul>",
+                esc(&m.name),
+                esc(&m.name),
+                done_html
+            ));
+            for item in &m.items {
+                if let Some(html) = item_html(m, item).1 {
+                    body.push_str(&html);
+                }
+            }
+            for url in labs_of(m) {
+                body.push_str(&format!("<li><span class=badge>lab</span> <a href=\"{url}\" target=_blank>Lab tool</a></li>"));
+            }
+            body.push_str("</ul></li>");
+        }
+        body.push_str("</ol>");
+    }
+    body.push_str("<p class=note><a href=/radar>Competency radar</a></p>");
     Html(page_shell("Dashboard", Some(&name), &body)).into_response()
 }
 
 // ---------- coursework pages ----------
 
 async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): AxPath<String>) -> Response {
-    let Some((_, name)) = student_of(&st, &jar) else {
+    let Some((sid, name)) = student_of(&st, &jar) else {
         return Redirect::to("/login").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
@@ -367,6 +485,17 @@ async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): Ax
 
     let raw = fs::read_to_string(&page.path).unwrap_or_default();
     let mut body_html = render_page(&st.0.root, &dir, &raw);
+    // Completion chips for this module's bridge embeds.
+    let done: Vec<String> = {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db.prepare("SELECT src FROM embed_completions WHERE student_id=?1 AND dir=?2").unwrap();
+        s.query_map(rusqlite::params![sid, dir], |r| r.get(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    for src in done {
+        body_html.push_str(&format!("<p class=ok>✓ Interactive completed: {}</p>", esc(&src)));
+    }
     // Bridge listener: relays sandboxed-embed postMessage to /api/bridge.
     if body_html.contains("data-bridge-src") {
         body_html.push_str(BRIDGE_LISTENER_SCRIPT);
@@ -900,6 +1029,716 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+// ---------- deadlines + competency radar ----------
+
+/// Current UTC time as "YYYY-MM-DDTHH:MM" — same shape as agent-authored `due`
+/// values, so deadline comparison is a plain lexicographic string compare.
+fn now_iso() -> String {
+    let secs = now_ts();
+    let days = secs.div_euclid(86400) as i64;
+    let rem = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y0 + 1 } else { y0 };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
+}
+
+/// "YYYY-MM-DDTHH:MM" (or date-only) -> epoch seconds. Bad strings -> None.
+fn iso_to_epoch(s: &str) -> Option<i64> {
+    let date = &s[..10.min(s.len())];
+    let mut it = date.split('-');
+    let y = it.next()?.parse::<i64>().ok()?;
+    let m = it.next()?.parse::<i64>().ok()?;
+    let d = it.next()?.parse::<i64>().ok()?;
+    let (hh, mm) = match s.get(11..) {
+        Some(t) => {
+            let mut t = t.split(':');
+            (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?)
+        }
+        None => (0, 0),
+    };
+    let y0 = if m <= 2 { y - 1 } else { y };
+    let era = if y0 >= 0 { y0 } else { y0 - 399 } / 400;
+    let yoe = y0 - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60)
+}
+
+fn module_page_fields(snap: &Snapshot, dir: &str) -> Vec<String> {
+    snap.outcome.modules
+        .iter()
+        .find(|m| m.name == dir)
+        .and_then(|m| {
+            m.items.iter().find_map(|i| {
+                if let Item::Page(p) = i {
+                    Some(fm_fields(p))
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn assignment_fields(snap: &Snapshot, aid: &str) -> Vec<String> {
+    snap.outcome
+        .modules
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .find_map(|i| {
+            if let Item::Assignment { parsed, .. } = i {
+                if parsed.id == aid {
+                    return Some(parsed.fields.clone().unwrap_or_default());
+                }
+            }
+            None
+        })
+        .unwrap_or_default()
+}
+
+/// All graded sources for a student, grouped by competency field:
+/// graded quiz questions (per-question fields), bridge-graded embeds (page fields),
+/// graded submissions (assignment fields). Mastery = sum(score)/sum(max).
+fn field_aggregates(st: &AppState, snap: &Snapshot, sid: &str) -> Vec<(String, String, f64, f64)> {
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    let mut agg: HashMap<String, (f64, f64)> = HashMap::new();
+    {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db
+            .prepare("SELECT qs.fields_json, qs.score, qs.max FROM question_scores qs JOIN quiz_attempts qa ON qa.id = qs.attempt_id WHERE qa.student_id=?1 AND qs.score IS NOT NULL")
+            .unwrap();
+        let rows = s
+            .query_map([sid], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, f64>(2)?)))
+            .map(|rows| rows.flatten().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (fj, score, max) in rows {
+            let fields: Vec<String> = fj
+                .as_deref()
+                .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
+                .unwrap_or_default();
+            for f in fields {
+                let e = agg.entry(f).or_insert((0.0, 0.0));
+                e.0 += score.unwrap_or(0.0);
+                e.1 += max;
+            }
+        }
+        let mut s2 = db.prepare("SELECT dir, score, max FROM bridge_grades WHERE student_id=?1").unwrap();
+        let bg = s2
+            .query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))
+            .map(|rows| rows.flatten().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (dir, score, max) in bg {
+            let fields = module_page_fields(snap, &dir);
+            if fields.is_empty() {
+                continue; // unlabeled bridge grades stay out of the radar
+            }
+            for f in fields {
+                let e = agg.entry(f).or_insert((0.0, 0.0));
+                e.0 += score;
+                e.1 += max;
+            }
+        }
+        let mut s3 = db.prepare("SELECT assignment_id, score, max FROM submissions WHERE student_id=?1 AND score IS NOT NULL").unwrap();
+        let subs = s3
+            .query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))
+            .map(|rows| rows.flatten().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (aid, score, max) in subs {
+            let fields = assignment_fields(snap, &aid);
+            if fields.is_empty() {
+                continue;
+            }
+            for f in fields {
+                let e = agg.entry(f).or_insert((0.0, 0.0));
+                e.0 += score;
+                e.1 += max;
+            }
+        }
+    }
+    let mut out: Vec<(String, String, f64, f64)> = Vec::new();
+    for cf in &cfg.competency_fields {
+        let (sc, mx) = agg.remove(&cf.id).unwrap_or((0.0, 0.0));
+        out.push((cf.id.clone(), cf.label.clone().unwrap_or_else(|| cf.id.clone()), sc, mx));
+    }
+    for (id, (sc, mx)) in agg {
+        out.push((id.clone(), id, sc, mx));
+    }
+    out
+}
+
+/// Dependency-free spider chart: inline SVG, themed with the dark palette.
+fn radar_svg(axes: &[(String, f64)]) -> String {
+    let n = axes.len().max(1);
+    let (cx, cy, r) = (230.0f64, 195.0, 140.0);
+    let ang = |i: usize| std::f64::consts::PI * -0.5 + (std::f64::consts::PI * 2.0 * i as f64) / n as f64;
+    let pt = |i: usize, rr: f64| (cx + rr * ang(i).cos(), cy + rr * ang(i).sin());
+    let mut svg = String::from(r##"<svg viewBox="0 0 460 400" width="100%" style="max-width:520px" xmlns="http://www.w3.org/2000/svg">"##);
+    for k in 1..=4 {
+        let rr = r * k as f64 / 4.0;
+        let pts: String = (0..n).map(|i| { let (x, y) = pt(i, rr); format!("{:.1},{:.1} ", x, y) }).collect();
+        svg.push_str(&format!(r##"<polygon points="{pts}" fill="none" stroke="#1e293b"/>"##));
+    }
+    for (i, (label, mastery)) in axes.iter().enumerate() {
+        let (x, y) = pt(i, r);
+        svg.push_str(&format!(r##"<line x1="{cx}" y1="{cy}" x2="{x:.1}" y2="{y:.1}" stroke="#1e293b"/>"##));
+        let (lx, ly) = pt(i, r + 26.0);
+        let ly2 = ly + 15.0;
+        svg.push_str(&format!(
+            r##"<text x="{lx:.1}" y="{ly:.1}" fill="#cbd5e1" font-size="13" text-anchor="middle">{}</text>"##,
+            esc(label)
+        ));
+        svg.push_str(&format!(
+            r##"<text x="{lx:.1}" y="{ly2:.1}" fill="#94a3b8" font-size="11" text-anchor="middle">{:.0}%</text>"##,
+            mastery * 100.0
+        ));
+    }
+    let pts: String = axes
+        .iter()
+        .enumerate()
+        .map(|(i, (_, m))| {
+            let (x, y) = pt(i, r * m.clamp(0.02, 1.0));
+            format!("{:.1},{:.1} ", x, y)
+        })
+        .collect();
+    svg.push_str(&format!(r##"<polygon points="{pts}" fill="rgba(52,211,153,0.25)" stroke="#34d399" stroke-width="2"/>"##));
+    for (i, (_, m)) in axes.iter().enumerate() {
+        let (x, y) = pt(i, r * m.clamp(0.02, 1.0));
+        svg.push_str(&format!(r##"<circle cx="{x:.1}" cy="{y:.1}" r="3.5" fill="#34d399"/>"##));
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let Some((sid, name)) = student_of(&st, &jar) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return Redirect::to("/").into_response();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    if cfg.competency_fields.is_empty() {
+        return Html(page_shell(
+            "Competency radar",
+            Some(&name),
+            "<h1>Competency radar</h1><p class=note>This course has no <code>competency_fields</code> configured — the radar is agent-optional. Add fields to <code>config/course.yaml</code> and label quiz questions or pages with them.</p>",
+        ))
+        .into_response();
+    }
+    let axes = field_aggregates(&st, &snap, &sid);
+    let svg = radar_svg(
+        &axes
+            .iter()
+            .map(|(_, label, sc, mx)| (label.clone(), if *mx > 0.0 { sc / mx } else { 0.0 }))
+            .collect::<Vec<_>>(),
+    );
+    let mut body = format!("<h1>Competency radar</h1>{svg}<table class=qdetail><tr><th>field</th><th>mastery</th></tr>");
+    for (_, label, sc, mx) in &axes {
+        body.push_str(&format!("<tr><td>{}</td><td>{:.1} / {:.1}</td></tr>", esc(label), sc, mx));
+    }
+    body.push_str("</table><p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions. Fields with no graded work sit at 0.</p>");
+    Html(page_shell("Competency radar", Some(&name), &body)).into_response()
+}
+
+// ---------- assignments ----------
+
+fn find_assignment(snap: &Snapshot, dir: &str, stem: &str) -> Option<Assignment> {
+    let module = snap.outcome.modules.iter().find(|m| m.name == dir)?;
+    for item in &module.items {
+        if let Item::Assignment { file, parsed } = item {
+            if file.file_stem().and_then(|s| s.to_str()) == Some(stem) {
+                return Some(parsed.clone());
+            }
+        }
+    }
+    None
+}
+
+async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, AxQuery(q): AxQuery<HashMap<String, String>>) -> Response {
+    let Some((sid, name)) = student_of(&st, &jar) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return Redirect::to("/").into_response();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    let Some(a) = find_assignment(&snap, &dir, &stem) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such assignment").into_response();
+    };
+    let now = now_iso();
+    let mut body = format!("<h1>{}</h1>", esc(a.title.as_deref().unwrap_or(&a.id)));
+    if let Some(err) = q.get("err") {
+        body.push_str(&format!("<p class=bad>Submission rejected: {}</p>", esc(err)));
+    }
+    body.push_str(&format!("<p class=note><a href=/>Dashboard</a> · <a href=/m/{}>{}</a></p>", esc(&dir), esc(&dir)));
+    if let (true, Some(d)) = (cfg.features.deadlines, &a.due) {
+        if d.as_str() < now.as_str() {
+            body.push_str(&format!("<p class=overdue>Overdue — was due {}</p>", esc(d)));
+        } else {
+            body.push_str(&format!("<p class=due>Due {}</p>", esc(d)));
+        }
+    }
+    let mut meta = format!("<p>Review: <strong>{}</strong>", esc(a.review.as_deref().unwrap_or("none")));
+    if let Some(f) = &a.fields {
+        for x in f {
+            meta.push_str(&format!(" <span class=badge>{}</span>", esc(x)));
+        }
+    }
+    meta.push_str("</p>");
+    body.push_str(&meta);
+    let mode = a.submission.as_ref().map(|s| s.mode.clone()).unwrap_or_else(|| "none".into());
+    if mode == "upload" {
+        if cfg.features.uploads {
+            let s = a.submission.as_ref().unwrap();
+            body.push_str(&format!(
+                "<form method=post enctype=multipart/form-data><input type=file name=file multiple><button type=submit>Upload</button></form><p class=note>Accepts {} · up to {} file(s) · {} MB max</p>",
+                esc(&s.accept.join(", ")),
+                s.max_files.unwrap_or(5),
+                s.max_mb.unwrap_or(20)
+            ));
+        } else {
+            body.push_str("<p class=bad>Uploads are disabled for this course (features.uploads).</p>");
+        }
+    } else if mode == "answer" {
+        body.push_str("<form method=post><textarea name=answer rows=8 placeholder='Your answer'></textarea><br><button type=submit>Submit</button></form>");
+    }
+    let rows: Vec<(String, i64, String, Option<f64>, Option<f64>, Option<String>)> = {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db.prepare("SELECT id, created_at, status, score, max, feedback FROM submissions WHERE assignment_id=?1 AND student_id=?2 ORDER BY created_at DESC").unwrap();
+        s.query_map(rusqlite::params![a.id, sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    body.push_str("<h2>My submissions</h2>");
+    if rows.is_empty() {
+        body.push_str("<p class=note>Nothing submitted yet.</p>");
+    }
+    for (id, created, status, score, max, feedback) in &rows {
+        let graded = match (score, max) {
+            (Some(s), Some(m)) => format!(" — graded {:.1}/{:.1}", s, m),
+            _ => String::new(),
+        };
+        let fb = feedback.as_deref().map(|f| format!("<br><em>{}</em>", esc(f))).unwrap_or_default();
+        body.push_str(&format!(
+            "<div class=attempt><strong>{}</strong> · {}{}<br><span class=note>submitted {}</span>{}</div>",
+            esc(id),
+            esc(status),
+            graded,
+            created,
+            fb
+        ));
+    }
+    Html(page_shell(a.title.as_deref().unwrap_or(&a.id), Some(&name), &body)).into_response()
+}
+
+// ---------- submissions (uploads / answers) ----------
+
+async fn upload_post(
+    State(st): State<AppState>,
+    jar: CookieJar,
+    AxPath((dir, stem)): AxPath<(String, String)>,
+    mut multipart: Multipart,
+) -> Response {
+    let Some((sid, _)) = student_of(&st, &jar) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return Redirect::to("/").into_response();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    let Some(a) = find_assignment(&snap, &dir, &stem) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such assignment").into_response();
+    };
+    let back = format!("/m/{}/assignment/{}", dir, stem);
+    let mode = a.submission.as_ref().map(|s| s.mode.clone()).unwrap_or_default();
+    if !cfg.features.uploads || (mode != "upload" && mode != "answer") {
+        return Redirect::to(&format!("{back}?err=uploads+or+submission+mode+disabled")).into_response();
+    }
+
+    // Submission token doubles as the upload folder name.
+    let token = {
+        let mut b = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut b);
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+    };
+
+    if mode == "answer" {
+        let mut answer_text: Option<String> = None;
+        while let Ok(Some(field)) = multipart.next_field().await {
+            if field.name().unwrap_or("") == "answer" {
+                if let Ok(t) = field.text().await {
+                    answer_text = Some(t);
+                }
+            }
+        }
+        let Some(text) = answer_text.filter(|t| !t.trim().is_empty()) else {
+            return Redirect::to(&format!("{back}?err=no+answer+text")).into_response();
+        };
+        let db = st.0.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO submissions(id, assignment_id, student_id, created_at, status, payload_json) VALUES(?1,?2,?3,?4,'pending',?5)",
+            rusqlite::params![token, a.id, sid, now_ts(), json!({ "answer": text }).to_string()],
+        ).ok();
+        return Redirect::to(&back).into_response();
+    }
+
+    // Upload mode: enforce the agent's limits while reading.
+    // No DB lock may be held across await points, so storage lands after the loop.
+    let spec = a.submission.as_ref().unwrap();
+    let max_files = spec.max_files.unwrap_or(5);
+    let max_bytes = (spec.max_mb.unwrap_or(20) as i64) * 1_048_576;
+    let accept: Vec<String> = spec
+        .accept
+        .iter()
+        .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+        .collect();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total: i64 = 0;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name().unwrap_or("") != "file" {
+            continue;
+        }
+        let raw = field.file_name().unwrap_or("file").to_string();
+        let base = raw.rsplit(['/', '\\']).next().unwrap_or("file");
+        let name: String = base
+            .chars()
+            .map(|c| if matches!(c, '"' | '<' | '>' | ':' | '|' | '?' | '*' | '\0' | '\n' | '\r') { '_' } else { c })
+            .collect();
+        let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+        if !accept.is_empty() && !accept.iter().any(|e| e == &ext) {
+            return Redirect::to(&format!("{back}?err=unsupported+file+type")).into_response();
+        }
+        if files.len() as u32 >= max_files {
+            return Redirect::to(&format!("{back}?err=too+many+files")).into_response();
+        }
+        match field.bytes().await {
+            Ok(bytes) => {
+                if total + bytes.len() as i64 > max_bytes {
+                    return Redirect::to(&format!("{back}?err=total+size+over+limit")).into_response();
+                }
+                total += bytes.len() as i64;
+                files.push((name, bytes.to_vec()));
+            }
+            Err(_) => return Redirect::to(&format!("{back}?err=read+failed")).into_response(),
+        }
+    }
+    if files.is_empty() {
+        return Redirect::to(&format!("{back}?err=no+files")).into_response();
+    }
+    let dirp = st.0.root.join("uploads").join(&a.id).join(&token);
+    if fs::create_dir_all(&dirp).is_err() {
+        return Redirect::to(&format!("{back}?err=storage+error")).into_response();
+    }
+    let db = st.0.db.lock().unwrap();
+    if db
+        .execute(
+            "INSERT INTO submissions(id, assignment_id, student_id, created_at, status) VALUES(?1,?2,?3,?4,'pending')",
+            rusqlite::params![token, a.id, sid, now_ts()],
+        )
+        .is_err()
+    {
+        return Redirect::to(&format!("{back}?err=storage+error")).into_response();
+    }
+    for (i, (name, bytes)) in files.iter().enumerate() {
+        let saved = format!("{}_{name}", i + 1);
+        if fs::write(dirp.join(&saved), bytes).is_err() {
+            continue;
+        }
+        db.execute(
+            "INSERT INTO submission_files(sub_id, name, size, rel_path) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![token, name, bytes.len() as i64, format!("uploads/{}/{}/{}", a.id, token, saved)],
+        ).ok();
+    }
+    Redirect::to(&back).into_response()
+}
+
+// ---------- agent API (token via CONSTELLATION_AGENT_TOKEN env var) ----------
+
+fn agent_ok(headers: &HeaderMap) -> bool {
+    let token = match std::env::var("CONSTELLATION_AGENT_TOKEN") {
+        Ok(t) if !t.is_empty() => t,
+        _ => return false,
+    };
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == format!("Bearer {token}"))
+}
+
+fn agent_denied() -> Response {
+    (
+        axum::http::StatusCode::UNAUTHORIZED,
+        Json(json!({"error": "missing or invalid agent token — set CONSTELLATION_AGENT_TOKEN in the container env"})),
+    )
+        .into_response()
+}
+
+fn api_unavailable() -> Response {
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error": "course config currently invalid; fix config and retry"})),
+    )
+        .into_response()
+}
+
+async fn api_review_queue(State(st): State<AppState>, headers: HeaderMap, AxQuery(q): AxQuery<HashMap<String, String>>) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let status = q.get("status").cloned().unwrap_or_else(|| "pending".into());
+    let rows: Vec<(i64, String, String, String, String, i64, Option<String>)> = {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db.prepare("SELECT id, kind, student_id, ref_, payload_json, created_at, feedback FROM review_queue WHERE status=?1 ORDER BY id").unwrap();
+        s.query_map([status.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    let items: Vec<JValue> = rows
+        .into_iter()
+        .map(|(id, kind, student, rf, payload, created, fb)| {
+            json!({
+                "id": id,
+                "kind": kind,
+                "student": student,
+                "ref": rf,
+                "payload": serde_json::from_str::<JValue>(&payload).unwrap_or(JValue::String(payload)),
+                "created_at": created,
+                "feedback": fb,
+            })
+        })
+        .collect();
+    Json(json!({"status": status, "items": items})).into_response()
+}
+
+async fn api_review_grade(State(st): State<AppState>, headers: HeaderMap, AxPath(id): AxPath<i64>, Json(body): Json<JValue>) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let Some(score) = body.get("score").and_then(|v| v.as_f64()) else {
+        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error": "score (number) required"}))).into_response();
+    };
+    let max = body.get("max").and_then(|v| v.as_f64());
+    let feedback = body.get("feedback").and_then(|v| v.as_str()).map(|s| s.to_string());
+
+    let db = st.0.db.lock().unwrap();
+    let row: Option<(String, String, String)> = db
+        .query_row("SELECT kind, student_id, ref_ FROM review_queue WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok();
+    let Some((kind, student, rf)) = row else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no such review"}))).into_response();
+    };
+    match kind.as_str() {
+        "text_answer" => {
+            let (quiz_id, qid) = rf.split_once('#').unwrap_or((rf.as_str(), ""));
+            let attempt_id: Option<i64> = db
+                .query_row(
+                    "SELECT qs.attempt_id FROM question_scores qs JOIN quiz_attempts qa ON qa.id = qs.attempt_id \
+                     WHERE qa.student_id=?1 AND qa.quiz_id=?2 AND qs.qid=?3 AND qs.needs_review=1 ORDER BY qa.id DESC LIMIT 1",
+                    rusqlite::params![student, quiz_id, qid],
+                    |r| r.get(0),
+                )
+                .ok();
+            let Some(attempt_id) = attempt_id else {
+                return (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no pending question attempt for this review"}))).into_response();
+            };
+            let maxv = max.unwrap_or_else(|| {
+                db.query_row("SELECT max FROM question_scores WHERE attempt_id=?1 AND qid=?2", rusqlite::params![attempt_id, qid], |r| r.get::<_, f64>(0))
+                    .unwrap_or(score)
+            });
+            db.execute("UPDATE question_scores SET score=?1, max=?2, needs_review=0 WHERE attempt_id=?3 AND qid=?4", rusqlite::params![score, maxv, attempt_id, qid]).ok();
+            db.execute(
+                "UPDATE quiz_attempts SET score=(SELECT COALESCE(SUM(score),0) FROM question_scores WHERE attempt_id=?1), \
+                 auto_max=(SELECT COALESCE(SUM(max),0) FROM question_scores WHERE attempt_id=?1) WHERE id=?1",
+                [attempt_id],
+            ).ok();
+            db.execute("UPDATE review_queue SET status='graded', feedback=?1 WHERE id=?2", rusqlite::params![feedback, id]).ok();
+            Json(json!({"ok": true, "review_id": id, "student": student, "quiz": quiz_id, "qid": qid, "score": score, "max": maxv})).into_response()
+        }
+        "bridge" => {
+            let (dir, src) = rf.split_once('/').unwrap_or((rf.as_str(), ""));
+            db.execute(
+                "INSERT INTO bridge_grades(student_id, dir, src, qid, score, max, created_at) VALUES(?1,?2,?3,'agent-review',?4,?5,?6)",
+                rusqlite::params![student, dir, src, score, max.unwrap_or(score), now_ts()],
+            ).ok();
+            db.execute("UPDATE review_queue SET status='graded', feedback=?1 WHERE id=?2", rusqlite::params![feedback, id]).ok();
+            Json(json!({"ok": true, "review_id": id, "student": student, "dir": dir, "src": src, "score": score})).into_response()
+        }
+        other => (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error": format!("unsupported review kind '{other}'")}))).into_response(),
+    }
+}
+
+async fn api_submissions(State(st): State<AppState>, headers: HeaderMap, AxQuery(q): AxQuery<HashMap<String, String>>) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let status = q.get("status").cloned().unwrap_or_else(|| "all".into());
+    let filtered = status != "all";
+    let items: Vec<JValue> = {
+        let db = st.0.db.lock().unwrap();
+        let sql = if filtered {
+            "SELECT id, assignment_id, student_id, created_at, status, score, max, feedback FROM submissions WHERE status=?1 ORDER BY created_at DESC"
+        } else {
+            "SELECT id, assignment_id, student_id, created_at, status, score, max, feedback FROM submissions ORDER BY created_at DESC"
+        };
+        let mut s = db.prepare(sql).unwrap();
+        fn row8(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String, i64, String, Option<f64>, Option<f64>, Option<String>)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+        }
+        let rows: Vec<(String, String, String, i64, String, Option<f64>, Option<f64>, Option<String>)> = (if filtered {
+            s.query_map([status.as_str()], row8)
+        } else {
+            s.query_map([], row8)
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+        let mut fs = db.prepare("SELECT name, size, rel_path FROM submission_files WHERE sub_id=?1").unwrap();
+        rows.into_iter()
+            .map(|(id, aid, sid, created, status, score, max, fb)| {
+                let files: Vec<JValue> = fs
+                    .query_map([&id], |r| Ok(json!({"name": r.get::<_, String>(0)?, "size": r.get::<_, i64>(1)?, "path": r.get::<_, String>(2)?})))
+                    .map(|rows| rows.flatten().collect())
+                    .unwrap_or_default();
+                json!({
+                    "id": id, "assignment": aid, "student": sid, "created_at": created, "status": status,
+                    "score": score, "max": max, "feedback": fb, "files": files,
+                })
+            })
+            .collect()
+    };
+    Json(json!({"submissions": items})).into_response()
+}
+
+async fn api_submission_grade(State(st): State<AppState>, headers: HeaderMap, AxPath(id): AxPath<String>, Json(body): Json<JValue>) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let Some(score) = body.get("score").and_then(|v| v.as_f64()) else {
+        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error": "score (number) required"}))).into_response();
+    };
+    let max = body.get("max").and_then(|v| v.as_f64());
+    let feedback = body.get("feedback").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let Some(snap) = maybe_reload(&st).await else {
+        return api_unavailable();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+
+    let db = st.0.db.lock().unwrap();
+    let sub: Option<(String, String, i64)> = db
+        .query_row("SELECT assignment_id, student_id, created_at FROM submissions WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok();
+    let Some((aid, sid, created)) = sub else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no such submission"}))).into_response();
+    };
+
+    // Late policy: assignment override wins over course default.
+    // Defaults: allowed, 5%/day, no grace. allowed=false -> late work scores 0.
+    let assignment = snap
+        .outcome
+        .modules
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .find_map(|i| {
+            if let Item::Assignment { parsed, .. } = i {
+                if parsed.id == aid {
+                    return Some(parsed.clone());
+                }
+            }
+            None
+        });
+    let mut final_score = score;
+    let mut notes: Vec<String> = Vec::new();
+    let due = assignment.as_ref().and_then(|a| a.due.clone());
+    if cfg.features.deadlines {
+        if let (Some(d), Some(due_ts)) = (due.as_deref(), due.as_deref().and_then(iso_to_epoch)) {
+            if created > due_ts {
+                let lp = assignment.as_ref().and_then(|a| a.late_policy.clone()).or_else(|| cfg.late_policy.clone());
+                let allowed = lp.as_ref().and_then(|j| j.get("allowed")).and_then(|v| v.as_bool()).unwrap_or(true);
+                let ppd = lp.as_ref().and_then(|j| j.get("penalty_per_day")).and_then(|v| v.as_f64()).unwrap_or(0.05);
+                let grace_h = lp.as_ref().and_then(|j| j.get("grace_hours")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if !allowed {
+                    final_score = 0.0;
+                    notes.push(format!("late submission (due {d}) rejected by late_policy.allowed=false — scored 0"));
+                } else {
+                    let days = (((created - due_ts) as f64 - grace_h * 3600.0) / 86400.0).ceil().max(0.0);
+                    if days > 0.0 {
+                        final_score = (score * (1.0 - ppd * days)).max(0.0);
+                        notes.push(format!("late: {days:.0} day(s) past due, penalty {:.1}%", ppd * days * 100.0));
+                    }
+                }
+            }
+        }
+    }
+
+    let fb = match (feedback, notes.is_empty()) {
+        (Some(f), false) => Some(format!("{f} [{}]", notes.join("; "))),
+        (Some(f), true) => Some(f),
+        (None, false) => Some(notes.join("; ")),
+        (None, true) => None,
+    };
+    db.execute(
+        "UPDATE submissions SET status='graded', score=?1, max=?2, feedback=?3 WHERE id=?4",
+        rusqlite::params![final_score, max, fb, id],
+    ).ok();
+    Json(json!({"ok": true, "submission": id, "student": sid, "assignment": aid, "score": final_score, "max": max, "feedback": fb})).into_response()
+}
+
+async fn api_radar(State(st): State<AppState>, headers: HeaderMap, AxPath(sid): AxPath<String>) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let Some(snap) = maybe_reload(&st).await else {
+        return api_unavailable();
+    };
+    let axes = field_aggregates(&st, &snap, &sid);
+    let fields: Vec<JValue> = axes
+        .iter()
+        .map(|(id, label, sc, mx)| json!({"field": id, "label": label, "score": sc, "max": mx, "mastery": if *mx > 0.0 { sc / mx } else { 0.0 }}))
+        .collect();
+    Json(json!({"student": sid, "fields": fields})).into_response()
+}
+
+async fn api_grades(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if !agent_ok(&headers) {
+        return agent_denied();
+    }
+    let db = st.0.db.lock().unwrap();
+    let mut s1 = db.prepare("SELECT quiz_id, student_id, attempt_no, score, auto_max, submitted_at FROM quiz_attempts ORDER BY student_id, quiz_id, attempt_no").unwrap();
+    let attempts: Vec<JValue> = s1
+        .query_map([], |r| {
+            Ok(json!({"quiz": r.get::<_, String>(0)?, "student": r.get::<_, String>(1)?, "attempt": r.get::<_, i64>(2)?, "score": r.get::<_, f64>(3)?, "max": r.get::<_, f64>(4)?, "at": r.get::<_, i64>(5)?}))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    let mut s2 = db.prepare("SELECT id, assignment_id, student_id, status, score, max, feedback FROM submissions ORDER BY created_at DESC").unwrap();
+    let submissions: Vec<JValue> = s2
+        .query_map([], |r| {
+            Ok(json!({"id": r.get::<_, String>(0)?, "assignment": r.get::<_, String>(1)?, "student": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?, "score": r.get::<_, Option<f64>>(4)?, "max": r.get::<_, Option<f64>>(5)?, "feedback": r.get::<_, Option<String>>(6)?}))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    let mut s3 = db.prepare("SELECT student_id, dir, src, qid, score, max FROM bridge_grades ORDER BY created_at DESC").unwrap();
+    let bridge: Vec<JValue> = s3
+        .query_map([], |r| {
+            Ok(json!({"student": r.get::<_, String>(0)?, "dir": r.get::<_, String>(1)?, "src": r.get::<_, String>(2)?, "qid": r.get::<_, String>(3)?, "score": r.get::<_, f64>(4)?, "max": r.get::<_, f64>(5)?}))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    let mut s4 = db.prepare("SELECT id, name FROM students ORDER BY id").unwrap();
+    let students: Vec<JValue> = s4
+        .query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?})))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+    Json(json!({"students": students, "quiz_attempts": attempts, "submissions": submissions, "bridge_grades": bridge})).into_response()
+}
+
 // ---------- shell ----------
 
 fn esc(s: &str) -> String {
@@ -924,7 +1763,9 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
            a{{color:#7dd3fc}}h1{{color:#f1f5f9}}\
            .syllabus>li{{margin-bottom:18px}}.modname{{font-weight:600;color:#f1f5f9}}\
            .badge{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;margin-right:6px}}\
+           .chip{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;color:#94a3b8;margin-right:6px}}\
            .due{{color:#f59e0b;font-size:13px}}.bad{{color:#f87171}}\
+           .overdue{{color:#f87171;font-size:13px}}.ok{{color:#34d399;font-size:13px}}\
            .score{{color:#94a3b8;font-size:13px}}\
            .quiz-cta{{border:1px solid #1e293b;border-radius:10px;padding:14px;margin:14px 0}}\
            .attempt{{margin:12px 0 6px;color:#e2e8f0}}\

@@ -1,5 +1,5 @@
 ---
-due: 2026-03-02T23:59
+due: 2026-12-27T23:59
 fields: [energy]
 ---
 
@@ -13,3 +13,7 @@ is conserved. Watch the pendulum trade the two forms in real time, then write it
 ::quiz quiz-1.json
 
 ::embed assets/sims/pendulum.html bridge
+
+::lab http://localhost:8888
+
+*Lab tool: the Jupyter sidecar (see deploy/examples/jupyter-sidecar/) hosts the notebook you need for the pendulum report.*
