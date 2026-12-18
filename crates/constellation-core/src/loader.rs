@@ -10,6 +10,8 @@ pub enum Directive {
     Embed { src: String, bridge: bool, line: usize },
     Include { path: String, line: usize },
     Lab { url: String, cred: Option<String>, param: Option<String>, line: usize },
+    /// Static site hosted by the LMS itself: sites/<name>/ served at /sites/<name>/
+    Site { name: String, line: usize },
     Unknown { name: String, line: usize },
 }
 
@@ -358,6 +360,7 @@ fn parse_directive(t: &str, line: usize) -> Directive {
         "embed" => Directive::Embed { src: arg, bridge, line },
         "include" => Directive::Include { path: arg, line },
         "lab" => Directive::Lab { url: arg, cred: keyed("cred"), param: keyed("param"), line },
+        "site" => Directive::Site { name: arg, line },
         _ => Directive::Unknown { name, line },
     }
 }

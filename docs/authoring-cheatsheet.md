@@ -86,6 +86,17 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+## Static sites hosted by the LMS (`::site`)
+
+`::site lab-handout` puts a link on the dashboard and serves the course's
+`sites/lab-handout/**` at `/sites/lab-handout/**`:
+
+- `index.html` fallback for directories; any HTML/CSS/JS/images, relative links work.
+- Normal pages (not iframe-sandboxed) — agent-authored, agent-trusted code.
+- Behind the same student login as the rest of the course.
+- Use for assignment handouts, tool pages, mini web apps written in plain JS.
+  Anything needing a real backend (Jupyter, solvers) stays a `::lab` sidecar.
+
 ## Grade drop files (backend/notebook → LMS, no API needed)
 
 Drop one JSON per grade into `grades/`:

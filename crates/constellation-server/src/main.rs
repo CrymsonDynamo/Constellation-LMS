@@ -184,6 +184,9 @@ fn main() -> anyhow::Result<()> {
         .route("/api/v1/radar/{sid}", get(api_radar))
         .route("/api/v1/grades", get(api_grades))
         .route("/assets/{dir}/{*rest}", get(asset))
+        .route("/sites/{name}", get(site_root))
+        .route("/sites/{name}/", get(site_root))
+        .route("/sites/{name}/{*rest}", get(site_host))
         .route("/bridge/{dir}/{*rest}", get(bridge_asset))
         .route("/api/bridge/{dir}", post(api_bridge))
         .with_state(state);
@@ -467,6 +470,23 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         }
     };
 
+    let sites_of = |m: &ModuleDir| -> Vec<String> {
+        m.items
+            .iter()
+            .find_map(|i| {
+                if let Item::Page(p) = i {
+                    Some(
+                        p.directives
+                            .iter()
+                            .filter_map(|d| if let Directive::Site { name, .. } = d { Some(name.clone()) } else { None })
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
+    };
     let labs_of = |m: &ModuleDir| -> Vec<(String, Option<String>, Option<String>)> {
         m.items
             .iter()
@@ -530,6 +550,9 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                 if let Some(html) = item_html(m, item).1 {
                     body.push_str(&html);
                 }
+            }
+            for name in sites_of(m) {
+                body.push_str(&format!("<li><span class=badge>site</span> <a href=\"/sites/{}\">{}</a></li>", esc(&name), esc(&name)));
             }
             for (url, cred, param) in labs_of(m) {
                 // cred + param=<q> appends the access key to the link's query string:
@@ -1000,6 +1023,59 @@ fn resolve_asset(root: &Path, dir: &str, rest: &str) -> Option<PathBuf> {
         return None;
     }
     Some(candidate)
+}
+
+fn resolve_site(root: &Path, name: &str, rest: &str) -> Option<PathBuf> {
+    let sites = root.join("sites").canonicalize().ok()?;
+    let rest = rest.trim_start_matches('/'); // trailing-slash routes hand us "/"
+    let mut candidate = sites.join(name);
+    if !rest.is_empty() {
+        candidate = candidate.join(rest);
+    }
+    if candidate.is_dir() {
+        candidate = candidate.join("index.html");
+    }
+    let candidate = candidate.canonicalize().ok()?;
+    if !candidate.starts_with(&sites) || candidate.is_dir() {
+        return None;
+    }
+    Some(candidate)
+}
+
+async fn serve_site(
+    st: &AppState,
+    name: &str,
+    rest: &str,
+    jar: &CookieJar,
+) -> Response {
+    let _snap = maybe_reload(st).await;
+    if student_of(st, jar).is_none() {
+        return (axum::http::StatusCode::SEE_OTHER, [(header::LOCATION, "/login")], "").into_response();
+    }
+    let candidate = match resolve_site(&st.0.root, name, rest) {
+        Some(c) => c,
+        None => return (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    match fs::read(&candidate) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, content_type(&candidate))], bytes).into_response(),
+        Err(_) => (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+async fn site_root(
+    State(st): State<AppState>,
+    AxPath(name): AxPath<String>,
+    jar: CookieJar,
+) -> Response {
+    serve_site(&st, &name, "", &jar).await
+}
+
+async fn site_host(
+    State(st): State<AppState>,
+    AxPath((name, rest)): AxPath<(String, String)>,
+    jar: CookieJar,
+) -> Response {
+    serve_site(&st, &name, &rest, &jar).await
 }
 
 async fn asset(State(st): State<AppState>, AxPath((dir, rest)): AxPath<(String, String)>) -> Response {

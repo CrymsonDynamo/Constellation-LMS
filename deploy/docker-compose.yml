@@ -12,6 +12,7 @@ services:
       - constellation-uploads:/constellation/uploads
       - constellation-data:/constellation/data
       - ../examples/phy-101/grades:/constellation/grades   # grade drop files (agent/notebook-writer)
+      - ../examples/phy-101/sites:/constellation/sites     # static sites served at /sites/<name>/
     command: ["validate", "--root", "/constellation"]
 
   # Example watcher sidecar: any script that reads backend state and drops grade

@@ -29,6 +29,7 @@ pub struct Summary {
     pub labs: usize,
     pub students: usize,
     pub drop_grades: usize,
+    pub sites: usize,
 }
 
 pub struct ValidationReport {
@@ -292,6 +293,16 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
                             ));
                         }
                     }
+                    Directive::Site { name, line } => {
+                        let site_dir = root.join("sites").join(name);
+                        if !site_dir.join("index.html").is_file() {
+                            push(&mut problems, format!("{pfile}:{line}"), Severity::Error, format!(
+                                "::site {name}: expected sites/{name}/index.html"
+                            ));
+                        } else {
+                            summary.sites += 1;
+                        }
+                    }
                     Directive::Lab { url, cred, param, line } => {
                         let scheme_ok = url.starts_with("http://")
                             || url.starts_with("https://")
@@ -310,7 +321,7 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
                     }
                     Directive::Unknown { name, line } => {
                         push(&mut problems, format!("{pfile}:{line}"), Severity::Error, format!(
-                            "unknown directive ::{name} (vocabulary: quiz, embed, include, lab)"
+                            "unknown directive ::{name} (vocabulary: quiz, embed, include, lab, site)"
                         ));
                     }
                 }
