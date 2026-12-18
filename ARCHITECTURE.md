@@ -1,6 +1,6 @@
 # Constellation LMS — Architecture & Plan
 
-Status: **Rust core locked by user · M2 SHIPPED** (M0: workspace/schemas/CLI/image · M1: auth, dashboard, page rendering, sandboxed embeds, hot-reload · M2: quiz engine — attempts + limits, mcq/tf/num auto-grading, text→review queue, `fields` inheritance captured per question, bridge API live: `::embed … bridge` injects `constellation.user/complete/grade/review` into `<head>`, parent relays postMessage to `/api/bridge/{dir}` storing completions/grades/reviews) · next: M3 deadlines + competency radar · plan v1.2
+Status: **Rust core locked by user · M0–M5 SHIPPED (full baseline)** (M0: workspace/schemas/CLI/image · M1: auth, dashboard, page rendering, sandboxed embeds, hot-reload · M2: quiz engine — attempts + limits, mcq/tf/num auto-grading, text→review queue, `fields` inheritance captured per question, bridge API live: `::embed … bridge` injects `constellation.user/complete/grade/review` into `<head>`, parent relays postMessage to `/api/bridge/{dir}` storing completions/grades/reviews · M3: deadlines + late policy (course default, per-assignment override; lexicographic `due` compare, no calendar semantics), inline-SVG competency radar aggregating quiz fields + bridge grades + graded submissions · M4: upload/answer submissions with agent-declared limits (`accept`/`max_mb`/`max_files`), agent REST API — review-queue grading, submission grading with server-side late penalty, radar JSON, grades snapshot (Bearer via `CONSTELLATION_AGENT_TOKEN`) · M5: dashboard status hub (everything except coursework itself), `::lab` sidecar links, Jupyter compose example at `deploy/examples/jupyter-sidecar/`) · plan v1.2
 
 ---
 
@@ -345,9 +345,9 @@ examples/                  # a complete demo course (phy-101) in the format
 | **M0** | Cargo workspace, schemas, `constellation validate`, Dockerfile + compose, volumes | file→validate→container loop |
 | **M1** | Course load + hot reload, students.yaml auth, ordered dashboard, reading pages | course is browsable |
 | **M2** | Quiz engine: embedded + standalone, auto-grading, attempts, scores in SQLite | interactive coursework |
-| **M3** | Deadlines/late policy, field rollups, radar SVG, due-date dashboard ordering | grading + competency |
-| **M4** | Uploads, review queue, agent API grade posting | agent-in-the-loop grading |
-| **M5** | Sandboxed interactives, `::lab` sidecar integration (Jupyter compose profile) | heavy coursework + shared container |
+| **M3** ✔ | Deadlines/late policy, field rollups, radar SVG, due-date dashboard ordering | grading + competency |
+| **M4** ✔ | Uploads, review queue, agent API grade posting | agent-in-the-loop grading |
+| **M5** ✔ | Sandboxed interactives, `::lab` sidecar integration (Jupyter compose profile) | heavy coursework + shared container |
 
 Each phase ships demoable inside Docker on Linux (built/run locally first via `docker compose up`).
 

@@ -81,6 +81,22 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+## Agent API (Bearer token = CONSTELLATION_AGENT_TOKEN env var)
+
+```
+GET  /api/v1/review-queue?status=pending    text/bridge answers awaiting review
+POST /api/v1/review-queue/{id}/grade        {"score","max"?,"feedback"?}
+GET  /api/v1/submissions?status=pending     uploads + files[{name,size,path}]
+POST /api/v1/submissions/{id}/grade         {"score","max"?,"feedback"?}
+GET  /api/v1/radar/{student}                per-field {field,score,max,mastery}
+GET  /api/v1/grades                         full snapshot
+```
+
+Uploads land in `uploads/{assignment-id}/{submission-token}/` on the uploads volume.
+Late policy (`late_policy` in course.yaml, per-assignment `late_policy` overrides):
+`allowed` (default true), `penalty_per_day` (default 0.05), `grace_hours` (default 0).
+A past-due submission is graded with the penalty applied and a note appended to feedback.
+
 ## Recipes
 
 - **In-page check** → write `module.md` + `quiz-1.json`, add `::quiz quiz-1.json`. Done.

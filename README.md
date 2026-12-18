@@ -12,12 +12,16 @@ Constellation (Constellation LMS) is the primary project of the Constellation LM
 
 ## Status
 
-🚧 **M2 shipped.** Cargo workspace, JSON Schemas, the `constellation` CLI (`validate` /
-`new` / `status`), the `constellation-server` (student sign-in, syllabus dashboard,
-rendered pages with `::include` and sandboxed `::embed`, quiz engine with auto-grading +
-attempt limits + agent review queue + live bridge API, hot-reload), a multi-stage
-Dockerfile (final image ~0.6 MB), compose volumes, and a demo course at `examples/phy-101`.
-Deadlines and the competency radar arrive in M3.
+✅ **M0–M5 shipped — full baseline.** Cargo workspace, JSON Schemas, the `constellation`
+CLI (`validate` / `new` / `status`), and `constellation-server`: student sign-in,
+status-hub dashboard (quizzes with scores, assignments with due/overdue + submission
+state, lab links, interactive completions, competency radar — coursework itself is
+reached through the module link), pages with `::include` and sandboxed `::embed`
+(anything HTML/JS) + bridge API, quiz engine (auto-grading, attempt limits, review
+queue), deadline-aware grading with configurable late policy, upload/answer
+submissions enforced against agent-declared limits, inline-SVG competency radar, and a
+token-authenticated agent REST API for reviewing and grading. Hot-reload throughout;
+invalid agent edits never go live. Demo course at `examples/phy-101`.
 
 Quickstart:
 
@@ -31,6 +35,10 @@ docker compose -f deploy/docker-compose.yml up --build       # validate inside t
 > macOS note: Docker Desktop may be denied access to `~/Desktop` (macOS privacy). Grant
 > Desktop access under Settings → Resources → File sharing, or mount volumes from a
 > non-protected path.
+>
+> iCloud note: if this repo lives in an iCloud-synced folder (Desktop/Documents), enable
+> "Download a copy" / disable "Optimize Mac Storage" — file provider "dataless"
+> placeholders can fail to fetch on read and break builds mid-session.
 
 ## Releases & custom containers
 
