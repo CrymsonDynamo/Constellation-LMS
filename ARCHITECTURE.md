@@ -299,15 +299,21 @@ GET  /api/v1/class/roster?fields=…     # gradebook + radar aggregates
 The reviewing agent (e.g. this one) polls the queue, reads submissions from `/uploads`, and
 posts scores — the loop is fully automated after the agent defines the course.
 
-## 9. Container & sidecars
+## 9. Distribution & containers (agent-owned)
 
-- Multi-stage Dockerfile: `rust:alpine` build (musl static) → `distroless/static`, s6-overlay.
-- **One container, supervised processes**: `constellation-server` always; sidecars declared in
-  compose/profile (`jupyter-lab`, custom lab tooling) — s6 keeps them all alive, shared volume
-  access, shared network namespace. Jupyter links surface on the dashboard as `::lab{url=…}`
-  items.
-- docker-compose example mounts the four volumes (`./config ./courses ./uploads ./data`), so
-  the agent's file edits and the container's state both live on the host filesystem.
+- **Released package on GitHub.** `v*` tags publish static Linux binaries (x86_64 + aarch64,
+  musl, no deps) as GitHub Release assets, plus the demo image
+  `ghcr.io/crymsondynamo/constellation-lms` (`latest` + version tag). CI:
+  `.github/workflows/release.yml`.
+- **Containers belong to the agent.** `deploy/Dockerfile` and `deploy/docker-compose.yml` are
+  *examples* to edit or replace wholesale — not something the core needs to "solve". The
+  runtime contract is only: the `constellation` binary + mounted `config/ courses/ uploads/
+  data/` volumes. An agent that needs OpenFOAM, Jupyter, a GPU stack, or any distro for
+  interactive homework authors its own image on top of the release image
+  (`deploy/examples/openfoam-lab/Dockerfile` shows the pattern) and surfaces the lab tooling
+  to students through `::lab` dashboard links.
+- One container still = one class; simple `CMD`/entrypoint images are fine. s6-overlay only
+  enters later if an agent wants supervised multi-process images (sidecar profile).
 
 ## 10. Security notes
 

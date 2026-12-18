@@ -1,0 +1,91 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --target x86_64-unknown-linux-musl --bin constellation
+      - run: cp target/x86_64-unknown-linux-musl/release/constellation constellation-x86_64-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-x86_64
+          path: constellation-x86_64-linux-musl
+
+  aarch64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y zig pkg-config
+      - run: cargo install cargo-zigbuild
+      - run: cargo zigbuild --release --target aarch64-unknown-linux-musl --bin constellation
+      - run: cp target/aarch64-unknown-linux-musl/release/constellation constellation-aarch64-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-aarch64
+          path: constellation-aarch64-linux-musl
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/crymsondynamo/constellation-lms:${{ github.ref_name }}
+            ghcr.io/crymsondynamo/constellation-lms:latest
+
+  release:
+    needs: [x86_64, aarch64, image]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "bin-*"
+          path: dist
+      - run: ls -R dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*
+          body: |
+            ## Constellation LMS ${{ github.ref_name }} — M0
+
+            Course authoring toolkit + validator. Static, dependency-free Linux binaries.
+
+            ```bash
+            # validate a course root
+            ./constellation-x86_64-linux-musl validate --root ./my-course
+
+            # or via the demo image
+            docker run --rm -v "$PWD/my-course:/constellation" \
+              ghcr.io/crymsondynamo/constellation-lms:${{ github.ref_name }} \
+              validate --root /constellation
+            ```
+
+            Need lab tooling in the class container? Author your own image — see
+            `deploy/examples/openfoam-lab/Dockerfile`.

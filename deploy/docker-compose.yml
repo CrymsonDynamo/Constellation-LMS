@@ -1,4 +1,4 @@
-# M0 demo: the file → validate → container loop.
+# Example (edit freely — containers belong to the agent): the file → validate → container loop.
 # config/ and courses/ are the agent's authored volumes; uploads/ and data/ are the
 # runtime volumes that M1+ will fill (SQLite, submissions).
 services:

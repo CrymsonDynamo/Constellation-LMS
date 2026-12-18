@@ -28,6 +28,14 @@ docker compose -f deploy/docker-compose.yml up --build       # validate inside t
 > Desktop access under Settings → Resources → File sharing, or mount volumes from a
 > non-protected path.
 
+## Releases & custom containers
+
+Tag pushes publish **static Linux binaries** (x86_64 / aarch64) as GitHub Releases and the
+demo image `ghcr.io/crymsondynamo/constellation-lms`. The files under `deploy/` are
+*examples* — the container belongs to the agent. Need OpenFOAM, Jupyter, or a whole lab
+stack in the class container? Author your own image on top of the release binary; see
+`deploy/examples/openfoam-lab/Dockerfile`.
+
 ## Development
 
 Primary developer: `@constellation-lms` (Hermes named agent).
