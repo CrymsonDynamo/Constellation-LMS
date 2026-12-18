@@ -276,12 +276,19 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
                             ));
                         }
                     }
-                    Directive::Lab { url, line } => {
-                        if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    Directive::Lab { url, cred, param, line } => {
+                        let scheme_ok = url.starts_with("http://")
+                            || url.starts_with("https://")
+                            || url.starts_with('/'); // course-asset tool page
+                        if !scheme_ok {
                             push(&mut problems, format!("{pfile}:{line}"), Severity::Error, format!(
-                                "::lab {url}: expected an http(s) URL"
+                                "::lab {url}: expected an http(s) URL or a /-rooted asset path"
                             ));
                         } else {
+                            if cred.is_some() && param.is_none() && !url.starts_with('/') {
+                                push(&mut problems, format!("{pfile}:{line}"), Severity::Warning,
+                                    "::lab cred shown as copy chip only; add param=<query-name> to auto-fill the link".into());
+                            }
                             summary.labs += 1;
                         }
                     }

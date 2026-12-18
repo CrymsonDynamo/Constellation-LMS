@@ -29,6 +29,9 @@ fields: [energy]             # only when competency_fields configured
 ::embed sims/pendulum.html       CUSTOM ELEMENT — any html/js asset, sandboxed iframe
 ::embed sims/sim.html bridge     …with grading bridge granted (below)
 ::lab http://localhost:8888      sidecar/Jupyter link on dashboard
+::lab http://host:8888 cred=KEY param=token
+                                 …dashboard shows a copy-paste key chip, and KEY is
+                                 appended as ?token=KEY so query-auth sidecars auto-login
 ::include _snippets/units.md     paste shared fragment
 ```
 

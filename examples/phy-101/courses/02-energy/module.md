@@ -14,6 +14,6 @@ is conserved. Watch the pendulum trade the two forms in real time, then write it
 
 ::embed assets/sims/pendulum.html bridge
 
-::lab http://localhost:8888
+::lab http://localhost:8888 cred=class-247 param=token
 
 *Lab tool: the Jupyter sidecar (see deploy/examples/jupyter-sidecar/) hosts the notebook you need for the pendulum report.*

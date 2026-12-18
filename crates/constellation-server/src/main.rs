@@ -440,7 +440,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         }
     };
 
-    let labs_of = |m: &ModuleDir| -> Vec<String> {
+    let labs_of = |m: &ModuleDir| -> Vec<(String, Option<String>, Option<String>)> {
         m.items
             .iter()
             .find_map(|i| {
@@ -448,7 +448,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                     Some(
                         p.directives
                             .iter()
-                            .filter_map(|d| if let Directive::Lab { url, .. } = d { Some(url.clone()) } else { None })
+                            .filter_map(|d| if let Directive::Lab { url, cred, param, .. } = d { Some((url.clone(), cred.clone(), param.clone())) } else { None })
                             .collect(),
                     )
                 } else {
@@ -504,14 +504,42 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                     body.push_str(&html);
                 }
             }
-            for url in labs_of(m) {
-                body.push_str(&format!("<li><span class=badge>lab</span> <a href=\"{url}\" target=_blank>Lab tool</a></li>"));
+            for (url, cred, param) in labs_of(m) {
+                // cred + param=<q> appends the access key to the link's query string:
+                // sidecars that log in from a query param (Jupyter, Gradio, ...) get auto-login.
+                let href = match (&cred, &param) {
+                    (Some(c), Some(p)) => format!("{}{}{}={}", url, if url.contains('?') { "&" } else { "?" }, p, c),
+                    _ => url.clone(),
+                };
+                let key_html = match &cred {
+                    Some(c) => {
+                        let safe = c.replace('\'', "").replace('"', "");
+                        format!(
+                            " <span class=chip>key <code>{}</code><button class=copybtn onclick=\"navigator.clipboard.writeText('{}')\">copy</button></span>",
+                            esc(c), safe
+                        )
+                    }
+                    None => String::new(),
+                };
+                body.push_str(&format!("<li><span class=badge>lab</span> <a href=\"{}\" target=_blank>Lab tool</a>{}</li>", esc(&href), key_html));
             }
             body.push_str("</ul></li>");
         }
         body.push_str("</ol>");
     }
-    body.push_str("<p class=note><a href=/radar>Competency radar</a></p>");
+    // Radar lives on the dashboard; the /radar page adds the per-field table.
+    if !cfg.competency_fields.is_empty() {
+        let axes = field_aggregates(&st, &snap, &sid);
+        let svg = radar_svg(
+            &axes
+                .iter()
+                .map(|(_, label, sc, mx)| (label.clone(), if *mx > 0.0 { sc / mx } else { 0.0 }))
+                .collect::<Vec<_>>(),
+        );
+        body.push_str(&format!("<h2><a href=/radar>Competency radar</a></h2>{svg}"));
+    } else {
+        body.push_str("<p class=note><a href=/radar>Competency radar</a></p>");
+    }
     Html(page_shell("Dashboard", Some(&name), &body)).into_response()
 }
 
@@ -1816,6 +1844,7 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
            .syllabus>li{{margin-bottom:18px}}.modname{{font-weight:600;color:#f1f5f9}}\
            .badge{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;margin-right:6px}}\
            .chip{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;color:#94a3b8;margin-right:6px}}\
+           .copybtn{{background:#334155;border:0;border-radius:5px;color:#cbd5e1;font-size:11px;padding:2px 6px;margin-left:4px;cursor:pointer}}\
            .due{{color:#f59e0b;font-size:13px}}.bad{{color:#f87171}}\
            .overdue{{color:#f87171;font-size:13px}}.ok{{color:#34d399;font-size:13px}}\
            .score{{color:#94a3b8;font-size:13px}}\
