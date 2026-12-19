@@ -3,30 +3,89 @@
   "$id": "https://constellation-lms/schemas/quiz.schema.json",
   "title": "Constellation quiz (quiz-*.json)",
   "type": "object",
-  "required": ["id", "questions"],
+  "required": [
+    "id",
+    "questions"
+  ],
   "properties": {
-    "id": { "type": "string" },
-    "attempts": { "type": "integer", "minimum": 1 },
+    "id": {
+      "type": "string"
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
     "questions": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["kind", "q"],
+        "required": [
+          "kind",
+          "q"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "kind": {
-            "enum": ["mcq", "tf", "num", "text", "multiple_choice", "true_false", "numeric", "free_text"]
+          "id": {
+            "type": "string"
           },
-          "q": { "type": "string" },
-          "options": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+          "kind": {
+            "enum": [
+              "mcq",
+              "tf",
+              "num",
+              "text",
+              "multiple_choice",
+              "true_false",
+              "numeric",
+              "free_text"
+            ]
+          },
+          "q": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2
+          },
           "answer": {},
-          "tol": { "type": "number", "minimum": 0 },
-          "max": { "type": "number", "exclusiveMinimum": 0 },
-          "review": { "enum": ["agent", "auto"] },
-          "fields": { "type": "array", "items": { "type": "string" } }
+          "tol": {
+            "type": "number",
+            "minimum": 0
+          },
+          "max": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "review": {
+            "enum": [
+              "agent",
+              "auto"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       }
+    },
+    "time_limit_min": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Per-attempt countdown in minutes; auto-submits at zero; late submissions flagged (limit + 60s grace)"
+    },
+    "reveal_answers": {
+      "enum": [
+        "always",
+        "after_last",
+        "never"
+      ],
+      "description": "Attempt review shows selected vs correct answers; default after_last"
     }
   }
 }

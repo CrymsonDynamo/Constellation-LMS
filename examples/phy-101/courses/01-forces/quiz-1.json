@@ -39,5 +39,7 @@
         "dynamics"
       ]
     }
-  ]
+  ],
+  "time_limit_min": 12,
+  "reveal_answers": "always"
 }

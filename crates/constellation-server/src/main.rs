@@ -30,7 +30,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value as JValue};
 use tokio::sync::RwLock;
 
-use constellation_core::models::{Assignment, ConceptLink, Question, QuestionKind};
+use constellation_core::models::{Assignment, ConceptLink, Question, QuestionKind, Quiz};
 use constellation_core::{load_course, validate, Directive, Item, LoadOutcome, ModuleDir, Page};
 
 #[derive(Parser)]
@@ -169,6 +169,11 @@ fn main() -> anyhow::Result<()> {
         snap: RwLock::new(initial),
     }));
 
+    {
+        let db = state.0.db.lock().unwrap();
+        ensure_column(&db, "quiz_attempts", "duration_seconds");
+        ensure_column(&db, "quiz_attempts", "flagged");
+    }
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/login", get(login_page).post(login_post))
@@ -313,11 +318,7 @@ async fn login_page() -> Response {
     Html(page_shell(
         "Sign in",
         None,
-        &format!("<form method=post>\
-           <label>Student id <input name=student></label>\
-           <label>{cred} <input name=password type=password></label>\
-           <button>Sign in</button>\
-         </form>"),
+        &format!("<div class=loginbox><h1>Sign in</h1><p class=note>Use the student id your agent gave you.</p><form method=post><label for=studentin>Student id</label><input id=studentin name=student autocomplete=username required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password autocomplete=current-password required><button class=btnprimary type=submit>Sign in</button></form></div>"),
     )).into_response()
 }
 
@@ -886,6 +887,34 @@ fn kind_name(k: &QuestionKind) -> &'static str {
 }
 
 /// Auto-grade mcq/tf/num. Returns (score, stored answer).
+fn answer_display(kind: &QuestionKind, val: Option<&JValue>, options: &[String]) -> String {
+    let Some(v) = val else { return "<span class=noneed>&mdash;</span>".to_string() };
+    // submissions may arrive as raw strings ("1", "false") or native JSON values; accept both
+    let as_num = || v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse::<f64>().ok()));
+    let as_idx = || v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse::<u64>().ok()));
+    let as_bool = || {
+        v.as_bool().or_else(|| match v.as_str().map(|t| t.trim().to_lowercase()) {
+            Some(t) if t == "true" => Some(true),
+            Some(t) if t == "false" => Some(false),
+            _ => None,
+        })
+    };
+    match kind {
+        QuestionKind::Mcq => as_idx().and_then(|i| options.get(i as usize)).map(|o| esc(o)).unwrap_or_else(|| "<span class=noneed>&mdash;</span>".to_string()),
+        QuestionKind::Tf => match as_bool() { Some(true) => "True".to_string(), Some(false) => "False".to_string(), None => "<span class=noneed>&mdash;</span>".to_string() },
+        QuestionKind::Num => as_num().map(|x| format!("{x}")).unwrap_or_else(|| "<span class=noneed>&mdash;</span>".to_string()),
+        QuestionKind::Text => v.as_str().map(|t| format!("<em>{}</em>", esc(&t.chars().take(140).collect::<String>()))).unwrap_or_else(|| "<span class=noneed>&mdash;</span>".to_string()),
+    }
+}
+
+fn reveal_open(quiz: &Quiz, cfg_default: Option<&str>, exhausted: bool) -> bool {
+    match quiz.reveal_answers.as_deref().or(cfg_default).unwrap_or("after_last") {
+        "always" => true,
+        "never" => false,
+        _ => exhausted,
+    }
+}
+
 fn grade(q: &Question, sub: Option<&String>) -> (f64, JValue) {
     let maxv = q.max.unwrap_or(1.0);
     let stored = json!(sub.cloned());
@@ -948,31 +977,51 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
     // Attempts, newest first; newest attempt gets the per-question detail.
     let mut attempts_html = String::new();
     let mut stmt = db
-        .prepare("SELECT id, attempt_no, score, auto_max FROM quiz_attempts WHERE quiz_id=?1 AND student_id=?2 ORDER BY id DESC")
+        .prepare("SELECT id, attempt_no, score, auto_max, CAST(COALESCE(flagged,0) AS INTEGER) FROM quiz_attempts WHERE quiz_id=?1 AND student_id=?2 ORDER BY id DESC")
         .unwrap();
-    let attempts: Vec<(i64, i64, f64, f64)> = stmt
-        .query_map(rusqlite::params![quiz.id, sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-        .map(|rows| rows.flatten().collect())
+    let show_answers = reveal_open(&quiz, cfg.features.reveal_answers.as_deref(), blocked);
+    let attempts: Vec<(i64, i64, f64, f64, i64)> = stmt
+        .query_map(rusqlite::params![quiz.id, sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?)))
+        .map(|rows| {
+            let mut v = Vec::new();
+            for row in rows {
+                match row {
+                    Ok(t) => v.push(t),
+                    Err(e) => eprintln!("attempt row read error: {e}"),
+                }
+            }
+            v
+        })
         .unwrap_or_default();
-    for (i, (aid, no, score, amax)) in attempts.iter().enumerate() {
+    for (i, (aid, no, score, amax, flagged)) in attempts.iter().enumerate() {
         attempts_html.push_str(&format!(
-            "<details class=attempt{}><summary>attempt {no} · <strong>{score:.1} / {amax:.0}</strong> auto-graded</summary>",
-            if i == 0 { " open" } else { "" }
+            "<details class=attempt{}><summary>attempt {no} · <strong>{score:.1} / {amax:.0}</strong> auto-graded{}</summary>",
+            if i == 0 { " open" } else { "" },
+            if *flagged == 1 { " &middot; <span class=overdue>after time limit &mdash; flagged</span>" } else { "" }
         ));
         {
-            attempts_html.push_str("<table class=qdetail><tr><th>q</th><th>question</th><th style=\"text-align:right\">result</th></tr>");
+            let reveal_cols = if show_answers { "<th>your answer</th><th>correct answer</th>" } else { "" };
+            attempts_html.push_str(&format!("<table class=qdetail><tr><th>q</th><th>question</th>{}<th style=\"text-align:right\">result</th></tr>", reveal_cols));
             let mut ds = db
-                .prepare("SELECT q_index, score, max, needs_review FROM question_scores WHERE attempt_id=?1 ORDER BY q_index")
+                .prepare("SELECT q_index, score, max, needs_review, answer_json FROM question_scores WHERE attempt_id=?1 ORDER BY q_index")
                 .unwrap();
             let details = ds
-                .query_map([aid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?)))
+                .query_map([aid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?)))
                 .map(|rows| rows.flatten().collect::<Vec<_>>())
                 .unwrap_or_default();
-            for (qi, score, max, review) in details {
+            for (qi, score, max, review, ans_json) in details {
                 let label = match quiz.questions.get(qi as usize) {
                     Some(q) => esc(&q.prompt),
                     None => String::from("(question removed from quiz)"),
                 };
+                let qdef = quiz.questions.get(qi as usize);
+                let (kind, options) = match &qdef { Some(q) => (q.kind.clone(), q.options.clone()), None => (QuestionKind::Text, Vec::new()) };
+                let yours_val: Option<JValue> = ans_json.as_deref().and_then(|j| serde_json::from_str(j).ok());
+                let ans_cols = if show_answers {
+                    format!("<td class=ans>{}</td><td class=ans>{}</td>",
+                        answer_display(&kind, yours_val.as_ref(), &options),
+                        answer_display(&kind, qdef.and_then(|q| q.answer.as_ref()), &options))
+                } else { String::new() };
                 let res = if review == 1 {
                     format!("<span class=pending>pending review</span>")
                 } else {
@@ -980,7 +1029,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     let word = if s >= max - 1e-9 { "<span class=ok>correct</span>" } else { "<span class=wrong>incorrect</span>" };
                     format!("{} <span class=scnum>{:.1}/{:.1}</span>", word, s, max)
                 };
-                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}</td><td class=sc>{}</td></tr>", qi + 1, label, res));
+                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}</td>{}<td class=sc>{}</td></tr>", qi + 1, label, ans_cols, res));
             }
             attempts_html.push_str("</table></details>");
         }
@@ -994,7 +1043,18 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
             limit.unwrap_or(0)
         ));
     } else {
-        form.push_str("<form method=post>");
+        let chips: String = (0..quiz.questions.len())
+            .map(|k| format!("<button type=button class=qchip data-i={k}>Q{}</button>", k + 1))
+            .collect();
+        let tlimit = quiz.time_limit_min.unwrap_or(0);
+        form.push_str(&format!(
+            "<div class=gate id=gatebox><button id=startbtn type=button class=btnprimary>Start attempt {}{}</button><span class=note>{}Answers save only when you submit.</span></div><nav class=qnav id=qnav hidden>{}</nav><form method=post id=quizform data-limit={} hidden><input type=hidden name=_started id=startedat>",
+            used + 1,
+            if tlimit > 0 { format!(" &middot; {} min limit", tlimit) } else { String::new() },
+            if tlimit > 0 { format!("A {}-minute timer starts when you begin; the quiz auto-submits at zero. ", tlimit) } else { String::new() },
+            chips,
+            tlimit
+        ));
         for (i, q) in quiz.questions.iter().enumerate() {
             let maxv = q.max.unwrap_or(1.0);
             let fields: Vec<String> = q.fields.clone().unwrap_or_else(|| page_fields.clone());
@@ -1003,7 +1063,8 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                 .map(|f| format!("<span class=badge>{}</span>", esc(f)))
                 .collect();
             form.push_str(&format!(
-                "<fieldset class=qcard><legend><span class=qnum>Q{}</span>{} <span class=max>{:.1} pt{}</span></legend>",
+                "<fieldset class=qcard id=qcard{}><legend><span class=qnum>Q{}</span>{} <span class=max>{:.1} pt{}</span></legend>",
+                i,
                 i + 1,
                 esc(&q.prompt),
                 maxv,
@@ -1036,7 +1097,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
             form.push_str("</fieldset>");
         }
         form.push_str(&format!(
-            "<div class=submitbar><button id=subbtn disabled>Submit answers</button><span class=attemptstate>answer a question to enable &nbsp;·&nbsp; {} &nbsp;·&nbsp; <span id=answered>0/{}</span> answered</span></div>",
+            "<div class=submitbar><button id=subbtn disabled>Submit answers</button><span class=attemptstate>answer a question to enable &nbsp;·&nbsp; {} &nbsp;·&nbsp; <span id=answered>0/{}</span> answered</span><span class=mchip id=quiztime></span></div>",
             match limit {
                 Some(l) => format!("attempt {} of {}", used + 1, l),
                 None => "unlimited attempts".to_string(),
@@ -1048,12 +1109,25 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
 
     let qname = format!("{} quiz", humanize_slug(&quiz.id));
     if !attempts_html.is_empty() {
-        let best = attempts.iter().fold((0f64, 0f64), |acc, (_, _, sc, mx)| if *sc > acc.0 { (*sc, *mx) } else { acc });
-        attempts_html = format!("<div class=past><div class=pasthead>final grade: <strong>{:.1} / {:.0}</strong> · best of {} attempt(s)</div>{}</div>", best.0, best.1, attempts.len(), attempts_html);
+        let total: f64 = quiz.questions.iter().map(|q| q.max.unwrap_or(1.0)).sum();
+        let best = attempts.iter().fold(0f64, |acc, (_, _, sc, _, _)| if *sc > acc { *sc } else { acc });
+        let grade_class = if total > 0.0 && best / total >= 0.85 { "g-hi" } else if total > 0.0 && best / total >= 0.5 { "g-mid" } else { "g-lo" };
+        attempts_html = format!("<div class=past><div class=pasthead>final grade: <strong class={grade_class}>{:.1} / {:.1}</strong> · best of {} attempt(s)</div>{}</div>", best, total, attempts.len(), attempts_html);
     }
-    let live_heading = if blocked { String::new() } else { format!("<h3 class=livehead>Attempt {} — in progress</h3>", used + 1) };
+    let live_heading = if blocked { String::new() } else { format!("<h3 class=livehead>Attempt {} — ready to start</h3>", used + 1) };
     let body = format!(
-        "{}<h1>{}</h1><div class=meta><span class=mchip>AUTO-GRADED</span><span class=mchip>{} QUESTIONS</span><a class=mchip href=\"/m/{}\">&larr; back to module</a></div>{}{}{}<script>(function(){{var b=document.getElementById('subbtn');if(!b)return;var f=b.closest('form');if(!f)return;var st=document.getElementById('answered');var N={};function upd(){{var n=f.querySelectorAll('input[type=radio]:checked,textarea:not(:placeholder-shown),input[type=number]:not(:placeholder-shown)').length;st.textContent=n+'/'+N;b.disabled=(n===0);b.textContent='Submit answers';}}f.addEventListener('change',upd);f.addEventListener('input',upd);upd();}})();</script>",
+        "{}<h1>{}</h1><div class=meta><span class=mchip>AUTO-GRADED</span><span class=mchip>{} QUESTIONS</span><a class=mchip href=\"/m/{}\">&larr; back to module</a></div>{}{}{}<script>(function(){{var b=document.getElementById('subbtn');if(!b)return;var f=b.closest('form');var st=document.getElementById('answered');var N={};
+var chips=[].slice.call(document.querySelectorAll('.qchip'));
+var fs=function(){{return [].slice.call(document.querySelectorAll('.qcard'));}};
+function upd(){{var n=0;fs().forEach(function(c,k){{var a=c.querySelector('input[type=radio]:checked,textarea:not(:placeholder-shown),input[type=number]:not(:placeholder-shown)');if(a){{n++;if(chips[k])chips[k].classList.add('done');}}else{{if(chips[k])chips[k].classList.remove('done');}}}});st.textContent=n+'/'+N;b.disabled=(n===0);}}
+f.addEventListener('change',upd);f.addEventListener('input',upd);
+var start=document.getElementById('startbtn');var nav=document.getElementById('qnav');var tEl=document.getElementById('quiztime');
+var L=+f.getAttribute('data-limit')||0;
+if(start){{start.onclick=function(){{document.getElementById('gatebox').remove();nav.hidden=false;f.hidden=false;document.getElementById('startedat').value=Date.now();f.scrollIntoView({{behavior:'smooth',block:'start'}});
+ if(L>0){{var dl=Date.now()+L*60000;tEl.textContent='TIME '+L+':00';var iv=setInterval(function(){{var sec=Math.max(0,Math.round((dl-Date.now())/1000));tEl.textContent='TIME '+Math.floor(sec/60)+':'+('0'+(sec%60)).slice(-2);if(sec<=0){{clearInterval(iv);b.textContent='Time up — submitting…';f.submit();}}}},250);}}
+}};}}
+chips.forEach(function(c){{c.onclick=function(){{var el=document.getElementById('qcard'+c.getAttribute('data-i'));if(el)el.scrollIntoView({{behavior:'smooth',block:'center'}});}};}});
+upd();}})();</script>",
         crumbs(&[
             (nav_title().as_str(), Some("/")),
             (module_title(&snap, &dir).as_str(), Some(&format!("/m/{}", dir))),
@@ -1102,6 +1176,21 @@ async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, st
     )
     .ok();
     let attempt_id = db.last_insert_rowid();
+
+    // client-reported start stamp -> duration + time-limit flag (server-side guard)
+    let started_ms: Option<i64> = answers.get("_started").and_then(|v| v.trim().parse::<i64>().ok());
+    let (dur, flagged) = match (quiz.time_limit_min, started_ms) {
+        (Some(lim), Some(ms)) => {
+            let d = (now_ts() as f64) - (ms as f64) / 1000.0;
+            (Some(d.max(0.0)), if d > (lim as f64) * 60.0 + 60.0 { 1 } else { 0 })
+        }
+        _ => (None, 0),
+    };
+    db.execute(
+        "UPDATE quiz_attempts SET duration_seconds=?1, flagged=?2 WHERE id=?3",
+        rusqlite::params![dur, flagged, attempt_id],
+    )
+    .ok();
 
     let mut total = 0.0f64;
     let mut auto_max = 0.0f64;
@@ -1661,11 +1750,29 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
         return (axum::http::StatusCode::NOT_FOUND, "no such assignment").into_response();
     };
     let now = now_iso();
-    let mut body = format!("<h1>{}</h1>", esc(a.title.as_deref().unwrap_or(&a.id)));
+    let atitle = a.title.clone().unwrap_or_else(|| humanize_slug(&a.id));
+    let mut body = format!(
+        "{}<h1>{}</h1>",
+        crumbs(&[
+            (nav_title().as_str(), Some("/")),
+            (module_title(&snap, &dir).as_str(), Some(&format!("/m/{}", dir))),
+            (atitle.as_str(), None),
+        ]),
+        esc(&atitle)
+    );
     if let Some(err) = q.get("err") {
         body.push_str(&format!("<p class=bad>Submission rejected: {}</p>", esc(err)));
     }
-    body.push_str(&format!("<p class=note><a href=/>Dashboard</a> · <a href=/m/{}>{}</a></p>", esc(&dir), esc(&dir)));
+    let mut chips = String::from("<div class=meta>");
+    if let Some(f) = &a.fields {
+        for x in f {
+            chips.push_str(&format!("<span class=mchip>{}</span>", esc(x)));
+        }
+    }
+    chips.push_str(&format!("<span class=mchip>REVIEW: {}</span>", esc(a.review.as_deref().unwrap_or("none"))));
+    chips.push_str(&format!("<a class=mchip href=/m/{}>&larr; back to module</a>", esc(&dir)));
+    chips.push_str("</div>");
+    body.push_str(&chips);
     if let (true, Some(d)) = (cfg.features.deadlines, &a.due) {
         if d.as_str() < now.as_str() {
             body.push_str(&format!("<p class=overdue>Overdue — was due {}</p>", fmt_due(d)));
@@ -1673,14 +1780,6 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
             body.push_str(&format!("<p class=due>Due {}</p>", fmt_due(d)));
         }
     }
-    let mut meta = format!("<p>Review: <strong>{}</strong>", esc(a.review.as_deref().unwrap_or("none")));
-    if let Some(f) = &a.fields {
-        for x in f {
-            meta.push_str(&format!(" <span class=badge>{}</span>", esc(x)));
-        }
-    }
-    meta.push_str("</p>");
-    body.push_str(&meta);
     let mode = a.submission.as_ref().map(|s| s.mode.clone()).unwrap_or_else(|| "none".into());
     if mode == "upload" {
         if cfg.features.uploads {
@@ -1706,24 +1805,33 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
     };
     body.push_str("<h2>My submissions</h2>");
     if rows.is_empty() {
-        body.push_str("<p class=note>Nothing submitted yet.</p>");
+        body.push_str("<p class=note>Nothing submitted yet. Uploads appear here with their review status.</p>");
+    } else {
+        body.push_str("<table class=qdetail><tr><th>submission</th><th>status</th><th>submitted</th><th style=\"text-align:right\">grade</th></tr>");
+        for (id, created, status, score, max, feedback) in &rows {
+            let graded = match (score, max) {
+                (Some(s), Some(m)) => format!("<strong class=scnumg>{:.1} / {:.1}</strong>", s, m),
+                _ => "<span class=pending>pending</span>".to_string(),
+            };
+            let st = match status.as_str() {
+                "graded" => format!("<span class=ok>{}</span>", esc(status)),
+                "pending" | "received" => format!("<span class=pending>{}</span>", esc(status)),
+                _ => format!("<span class=wrong>{}</span>", esc(status)),
+            };
+            let fb = feedback.as_deref().map(|f| format!("<br><em class=note>{}</em>", esc(f))).unwrap_or_default();
+            body.push_str(&format!(
+                "<tr><td>{}</td><td>{}{}</td><td class=note>{}</td><td class=sc>{}</td></tr>",
+                esc(id),
+                st,
+                fb,
+                &fmt_epoch(*created),
+                graded
+            ));
+        }
+        body.push_str("</table>");
     }
-    for (id, created, status, score, max, feedback) in &rows {
-        let graded = match (score, max) {
-            (Some(s), Some(m)) => format!(" — graded {:.1}/{:.1}", s, m),
-            _ => String::new(),
-        };
-        let fb = feedback.as_deref().map(|f| format!("<br><em>{}</em>", esc(f))).unwrap_or_default();
-        body.push_str(&format!(
-            "<div class=attempt><strong>{}</strong> · {}{}<br><span class=note>submitted {}</span>{}</div>",
-            esc(id),
-            esc(status),
-            graded,
-            created,
-            fb
-        ));
-    }
-    Html(page_shell(a.title.as_deref().unwrap_or(&a.id), Some(&name), &body)).into_response()
+    body.push_str("<script>(function(){var dz=document.querySelector('.dropzone');if(!dz)return;var fi=dz.querySelector('input[type=file]');['dragover','dragenter'].forEach(function(e){dz.addEventListener(e,function(ev){ev.preventDefault();dz.classList.add('over');});});['dragleave','drop'].forEach(function(e){dz.addEventListener(e,function(ev){ev.preventDefault();dz.classList.remove('over');if(ev.dataTransfer&&ev.dataTransfer.files&&fi){fi.files=ev.dataTransfer.files;dz.dispatchEvent(new Event('change'));}});});fi&&fi.addEventListener('change',function(){var n=fi.files.length;var old=dz.querySelector('.fileinfo');if(old)old.remove();if(n){var p=document.createElement('p');p.className='note fileinfo';p.textContent=n+' file'+(n>1?'s':'')+' selected: '+[].slice.call(fi.files).map(function(f){return f.name;}).join(', ');dz.appendChild(p);}});})();</script>");
+    Html(page_shell(&atitle, Some(&name), &body)).into_response()
 }
 
 // ---------- submissions (uploads / answers) ----------
@@ -2137,6 +2245,24 @@ async fn api_grades(State(st): State<AppState>, headers: HeaderMap) -> Response 
 
 // ---------- shell ----------
 
+fn fmt_epoch(ts: i64) -> String {
+    // civil-from-days (Howard Hinnant) + UTC time-of-day; no chrono needed
+    let days = ts.div_euclid(86_400);
+    let secs = ts.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoy = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoy + era * 400;
+    let doy = doe - (365 * yoy + yoy / 4 - yoy / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{} {}, {} {:02}:{:02}", MON[(m - 1) as usize], d, y, secs / 3600, (secs % 3600) / 60)
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -2210,7 +2336,9 @@ textarea{width:100%;background:#101a2c;border:1px solid var(--line2);color:var(-
 .submitbar{display:flex;gap:14px;align-items:center;margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--line)}
 .past{border:1px solid var(--line);border-left:2px solid #4a6a94;background:var(--panel);padding:14px 18px;margin:22px 0 10px}
 .pasthead{font-size:13.5px;color:var(--dim);margin-bottom:4px}
-.pasthead strong{color:var(--grn)}
+.pasthead strong.g-hi{color:var(--grn)}
+.pasthead strong.g-mid{color:var(--gold2)}
+.pasthead strong.g-lo{color:#e5636a}
 .livehead{margin:24px 0 8px;color:var(--tx);font-size:14px;font-weight:650}
 .linkbtn{color:#a4b6ce}
 .btnprimary{font-size:14px;padding:10px 20px}
@@ -2225,13 +2353,32 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qdetail th{text-align:left;color:var(--faint);font:10.5px ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase;padding:6px 10px;border-bottom:1px solid var(--line)}
 .qdetail td{padding:7px 10px;color:var(--dim);border-bottom:1px solid #131c2b;font-size:13.5px}
 .qdetail td.sc{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.qdetail td.ans{font-size:13px;color:#c6d2e4;max-width:230px}
+.qdetail th{white-space:nowrap}
+.qdetail td.ans em{color:var(--tx)}
+.qdetail .noneed{color:#3d4c63}
+.overdue{color:#e5636a;font-size:12px}
+.gate{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:16px 18px;margin-top:10px}
+.gate .btnprimary{display:inline-block;margin-bottom:8px}
+.gate .note{display:block}
+.qnav[hidden]{display:none}
+.qnav{display:flex;gap:6px;margin:14px 0 16px;flex-wrap:wrap}
+.qchip{border:1px solid var(--line);background:var(--panel);padding:5px 10px;font-size:12px;font-family:ui-monospace,monospace;cursor:pointer;color:var(--dim)}
+.qchip:hover{border-color:#4a6a94;color:var(--tx)}
+.qchip.done{border-color:#4a6a94;color:var(--tx);background:#16222f}
+#quiztime{font-variant-numeric:tabular-nums}
 .scnum{color:var(--faint);font:12px ui-monospace,monospace;margin-left:8px}
-.ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:var(--gold2)}
+.ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:#a9b8cf}
 iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;border-radius:3px;}
 form.upload label{display:block;margin:10px 0;color:var(--dim);font-size:13.5px}
 input[type=text],input[type=password],input[type=number],input[type=file]{background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:8px 10px;border-radius:3px;font:inherit;}
 input[type=number]{width:180px}
-.dropzone{border:1px dashed #35476300;border:1px dashed var(--line2);border-radius:3px;background:var(--panel);padding:22px;margin:14px 0;}
+.dropzone{border:1px dashed var(--line2);border-radius:3px;background:var(--panel);padding:22px;margin:14px 0}
+.dropzone.over{border-color:var(--gold);background:#12100a}
+.scnumg{color:var(--grn);font-variant-numeric:tabular-nums}
+.loginbox h1{margin:0 0 4px}
+.loginbox label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px}
+.loginbox input{width:100%;margin:0}
 .loginbox{max-width:380px;border:1px solid var(--line);background:var(--panel);border-radius:3px;padding:22px 24px;margin:40px auto;}
 .mastery{width:100%;border-collapse:collapse;max-width:420px}
 .mastery td{padding:8px 6px;border-bottom:1px solid #131c2b;font-size:13.5px;vertical-align:middle}

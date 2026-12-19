@@ -33,6 +33,8 @@ pub struct Features {
     pub dashboard_order: Option<String>, // syllabus | due_date
     #[serde(default)]
     pub login: Option<String>, // off | pin | password (default: password if students.yaml present)
+    #[serde(default)]
+    pub reveal_answers: Option<String>, // quiz review default: always | after_last | never
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -136,6 +138,12 @@ pub struct Quiz {
     pub attempts: Option<u32>,
     #[serde(default)]
     pub questions: Vec<Question>,
+    /// Seconds allowed per attempt; server stamps the deadline, client counts down.
+    #[serde(default)]
+    pub time_limit_min: Option<u32>,
+    /// Reveal selected vs correct answers in attempt review: always | after_last | never.
+    #[serde(default)]
+    pub reveal_answers: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

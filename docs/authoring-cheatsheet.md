@@ -51,6 +51,21 @@ Bare `::name arg` is canonical. Full `::name{arg, key=val}` only when overriding
 `mcq|tf|num` auto-graded; `text` → agent review queue. `attempts` inherits course.yaml.
 Question ids auto-assigned (`q1`…). `fields` inherit the page's when omitted.
 
+Quiz behavior knobs (top-level, all optional):
+
+```json
+{"id":"quiz-1",
+ "attempts": 2,
+ "time_limit_min": 12,          // countdown starts at "Start attempt"; auto-submits at 0;
+                                // late submissions are flagged server-side (limit + 60s grace)
+ "reveal_answers": "after_last", // review table shows your vs correct answers:
+                                // always | after_last (default) | never
+ "questions": [ … ]}
+```
+
+`reveal_answers` can also be set course-wide via `features: {reveal_answers: …}`
+in course.yaml; the quiz's own value wins.
+
 ## Minimal assignment JSON
 
 ```json
