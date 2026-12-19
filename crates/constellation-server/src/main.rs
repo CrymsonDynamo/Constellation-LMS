@@ -2074,17 +2074,17 @@ iframe.embed{width:100%;height:340px;border:1px solid #1c2740;background:#000;}
 form label{display:block;margin:10px 0}input{background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;width:260px;}
 button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:700;padding:7px 15px;cursor:pointer;letter-spacing:.04em;}
 /* dashboard: night sky + constellation */
-.sky{position:relative;overflow:hidden;border:1px solid #1b2740;min-height:430px;background:radial-gradient(120% 90% at 22% 8%,#17233c 0%,#0d1526 45%,#0b1020 100%);padding:22px 0 10px;}
+.sky{position:relative;overflow:hidden;border:1px solid #17223a;min-height:430px;background:radial-gradient(160% 62% at 50% 118%,rgba(235,150,80,0.15) 0%,rgba(176,102,64,0.09) 26%,rgba(74,84,118,0.05) 46%,rgba(0,0,0,0) 66%),radial-gradient(140% 80% at 50% 100%,rgba(40,72,112,0.10) 0%,rgba(18,34,58,0.05) 40%,rgba(0,0,0,0) 70%),radial-gradient(120% 90% at 22% 8%,#101a2e 0%,#0a111f 45%,#060a14 100%);padding:22px 0 10px;}
 .stars,.shooters{position:absolute;inset:0;pointer-events:none;}
 .stars i{position:absolute;background:#dfe9ff;border-radius:50%;animation-name:tw;animation-iteration-count:infinite;animation-direction:alternate;animation-timing-function:ease-in-out;}
-@keyframes tw{from{opacity:.08}to{opacity:.85}}
+@keyframes tw{from{opacity:.05}to{opacity:.7}}
 .shooters i{position:absolute;height:1px;background:linear-gradient(90deg,rgba(190,220,255,0),rgba(190,220,255,.85));animation:shoot linear forwards;}
 @keyframes shoot{0%{transform:translateX(-18vw) rotate(13deg);opacity:0}12%{opacity:.75}100%{transform:translateX(115vw) rotate(13deg);opacity:0}}
 .sky-head{position:relative;z-index:2;padding:0 26px}.kicker{text-transform:uppercase;letter-spacing:.24em;font-size:11px;color:#5f7599;}
 .sky h1{margin:2px 0 0;color:#eef4ff;font-weight:650}
 #constel{position:relative;z-index:2;padding:6px 14px 0}.csvg{width:100%;height:auto;display:block;}
 .edge{stroke:#3d5378;stroke-width:.22;stroke-dasharray:.8 .5;opacity:.9}.edge.lit{stroke:#7fa4d4;stroke-dasharray:none;stroke-width:.3;opacity:1}
-  .star{cursor:pointer}.spark{fill:#252f42}.star.part .spark{fill:#7f97b6}.star.lit .spark{fill:#fff}
+  .star{cursor:pointer}.spark{fill:#1f2939}.star.part .spark{fill:#8aa2c0}.star.lit .spark{fill:#fff;filter:drop-shadow(0 0 1.1px rgba(200,225,255,.55))}
   .lbl{fill:#8ea6c4;font-size:2.1px;letter-spacing:.06em;text-anchor:middle}.star.lit .lbl{fill:#e6eefb}
   .cpopup{position:fixed;z-index:9;background:#0e1728;border:1px solid #2c3f63;border-left:2px solid #f5c563;padding:8px 12px;max-width:280px;font-size:13px;line-height:1.5;color:#cfe0f5;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,.55);display:none}
   .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
@@ -2108,9 +2108,14 @@ button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:7
 const CONSTELLATION_JS: &str = r###"<script>
 (function(){
   var stars=document.getElementById('stars');
-  if(stars){var f=[];for(var i=0;i<110;i++){var x=(Math.random()*100).toFixed(2),y=(Math.random()*100).toFixed(2),
-    s=(Math.random()*1.6+0.6).toFixed(2),d=(Math.random()*4+2).toFixed(2),de=(Math.random()*5).toFixed(2),o=(Math.random()*0.5+0.2).toFixed(2);
-    f.push('<i style="left:'+x+'%;top:'+y+'%;width:'+s+'px;height:'+s+'px;opacity:'+o+';animation-duration:'+d+'s;animation-delay:-'+de+'s"></i>');}
+  if(stars){var f=[];
+    function st(x,y,s,o,tw){var a='';if(tw){var d=(Math.random()*4+2.5).toFixed(2),de=(Math.random()*6).toFixed(2);a=';animation-duration:'+d+'s;animation-delay:-'+de+'s';}
+      f.push('<i style="left:'+x.toFixed(2)+'%;top:'+y.toFixed(2)+'%;width:'+s+'px;height:'+s+'px;opacity:'+o.toFixed(2)+a+'"></i>');}
+    var i;
+    for(i=0;i<250;i++)st(Math.random()*100,Math.pow(Math.random(),0.5)*100,Math.random()<0.75?0.8:1.2,0.05+Math.random()*0.32,Math.random()<0.4);
+    for(i=0;i<66;i++)st(Math.random()*100,Math.pow(Math.random(),0.45)*100,1.6,0.18+Math.random()*0.38,Math.random()<0.5);
+    for(i=0;i<18;i++)st(Math.random()*100,Math.random()*78,2.4,0.42+Math.random()*0.32,Math.random()<0.7);
+    for(i=0;i<80;i++)st(Math.random()*100,72+Math.random()*25,Math.random()<0.8?0.9:1.3,0.1+Math.random()*0.38,Math.random()<0.3);
     stars.innerHTML=f.join('');}
   var wrap=document.getElementById('shooters');
   function shoot(){if(!wrap)return;
@@ -2147,7 +2152,7 @@ const CONSTELLATION_JS: &str = r###"<script>
   C.links.forEach(function(l){var a=byId[l[0]],b=byId[l[1]];if(!a||!b)return;
     var lit=(a.progress>=0.6&&b.progress>=0.25)?' lit':'';
     s+='<line class="edge'+lit+'" x1="'+a._x+'" y1="'+a._y+'" x2="'+b._x+'" y2="'+b._y+'"></line>';});
-  C.concepts.forEach(function(c){var p=c.progress,R=2.6+p*2.4,h=R*0.34,cls=p>=0.6?'star lit':(p>0?'star part':'star dim');
+  C.concepts.forEach(function(c){var p=c.progress,R=2.2+p*2.0,h=R*0.34,cls=p>=0.6?'star lit':(p>0?'star part':'star dim');
     var open=c.href?('onclick="location.href=\''+c.href+'\'"'):'';
     var x=c._x,y=c._y;
     var d='M '+x+' '+(y-R).toFixed(2)+' L '+(x+h).toFixed(2)+' '+(y-h).toFixed(2)+' L '+(x+R).toFixed(2)+' '+y+' L '+(x+h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+x+' '+(y+R).toFixed(2)+' L '+(x-h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+(x-R).toFixed(2)+' '+y+' L '+(x-h).toFixed(2)+' '+(y-h).toFixed(2)+' Z';
