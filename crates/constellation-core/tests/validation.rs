@@ -42,7 +42,7 @@ fn example_course_is_valid() {
     assert_eq!(report.summary.modules, 2);
     assert_eq!(report.summary.pages, 2);
     assert_eq!(report.summary.quizzes, 2);
-    assert_eq!(report.summary.questions, 4);
+    assert_eq!(report.summary.questions, 5);
     assert_eq!(report.summary.assignments, 1);
     assert_eq!(report.summary.upload_assignments, 1);
     assert_eq!(report.summary.embeds, 1);

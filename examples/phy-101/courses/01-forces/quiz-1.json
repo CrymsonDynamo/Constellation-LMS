@@ -1,7 +1,43 @@
 {
   "id": "quiz-forces-1",
   "questions": [
-    { "kind": "mcq", "q": "F = ma is Newton's …", "options": ["first law", "second law", "third law"], "answer": 1, "max": 1, "fields": ["kinematics"] },
-    { "kind": "tf", "q": "Action and reaction forces act on the same body.", "answer": false, "max": 1, "fields": ["kinematics"] }
+    {
+      "kind": "mcq",
+      "q": "Which of Newton's laws does the equation F = ma express?",
+      "options": [
+        "the first law (inertia)",
+        "the second law (net force)",
+        "the third law (action-reaction)"
+      ],
+      "answer": 1,
+      "max": 1,
+      "fields": [
+        "dynamics"
+      ]
+    },
+    {
+      "kind": "tf",
+      "q": "Action and reaction forces act on the same body.",
+      "answer": false,
+      "max": 1,
+      "fields": [
+        "dynamics"
+      ]
+    },
+    {
+      "kind": "mcq",
+      "q": "A 2 kg block experiences a net force of 6 N along a frictionless table. What is its acceleration?",
+      "options": [
+        "3 m/s\u00b2",
+        "6 m/s\u00b2",
+        "12 m/s\u00b2",
+        "0.33 m/s\u00b2"
+      ],
+      "answer": 0,
+      "max": 1,
+      "fields": [
+        "dynamics"
+      ]
+    }
   ]
 }

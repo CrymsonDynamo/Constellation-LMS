@@ -734,8 +734,45 @@ async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): Ax
     if body_html.contains("data-bridge-src") {
         body_html.push_str(BRIDGE_LISTENER_SCRIPT);
     }
-    let title = if page.title.is_empty() { module.name.clone() } else { page.title.clone() };
-    Html(page_shell(&title, Some(&name), &body_html)).into_response()
+    let title = if page.title.is_empty() { humanize_slug(&module.name) } else { page.title.clone() };
+    let mods: Vec<&constellation_core::loader::ModuleDir> = snap.outcome.modules.iter().collect();
+    let idx = mods.iter().position(|m| m.name == dir).unwrap_or(0);
+    let total = mods.len();
+    let words = raw.split_whitespace().count();
+    let mins = ((words as f64 / 220.0).ceil() as usize).max(1);
+    let mut head = crumbs(&[
+        (nav_title().as_str(), Some("/")),
+        (title.as_str(), None),
+    ]);
+    head.push_str(&format!(
+        "<div class=meta><span class=mchip>MODULE {:02}/{:02}</span><span class=mchip>~{} MIN READ</span><span class=mchip>QUIZ AUTO-GRADED ON THIS PAGE</span></div>",
+        idx + 1,
+        total,
+        mins
+    ));
+    let body_html = format!("{}<div class=prose>{}</div>", head, body_html);
+    let mut pager = String::from("<div class=pager>");
+    if idx > 0 {
+        let pm = mods[idx - 1];
+        let pt = module_title(&snap, &pm.name);
+        pager.push_str(&format!(
+            "<a href=\"/m/{}\"><span class=dir>&larr; Previous</span>{}</a><span class=spacer></span>",
+            esc(&pm.name), esc(&pt)
+        ));
+    } else {
+        pager.push_str("<span class=spacer></span>");
+    }
+    if idx + 1 < total {
+        let nm = mods[idx + 1];
+        let nt = module_title(&snap, &nm.name);
+        pager.push_str(&format!(
+            "<a href=\"/m/{}\"><span class=dir>Next &rarr;</span>{}</a>",
+            esc(&nm.name), esc(&nt)
+        ));
+    }
+    pager.push_str("</div>");
+    let help = "<div class=helpbox><strong>Stuck on something?</strong> Post it on the class board — questions get answered there, and your instructor sees everything you hand in.</div>";
+    Html(page_shell(&title, Some(&name), &format!("{}{}{}", body_html, help, pager))).into_response()
 }
 
 /// Split module.md on `::directive` lines; Markdown chunks render through
@@ -801,9 +838,8 @@ fn render_page(root: &Path, dir: &str, raw: &str) -> String {
                 }
             }
             "quiz" => out.push_str(&format!(
-                "<div class=quiz-cta><a href=\"/m/{}/quiz/{}\">&#9997; Take the quiz <span class=qslug>{}</span></a></div>",
+                "<p class=quizrow><a class=\"btnprimary ghost\" href=\"/m/{}/quiz/{}\">Take the quiz</a> <span class=note>auto-graded, instant feedback</span></p>",
                 esc(dir),
-                esc(arg.trim_end_matches(".json")),
                 esc(arg.trim_end_matches(".json"))
             )),
             "lab" => out.push_str(&format!("<p><a class=lab href=\"{}\" target=_blank>Open lab tool</a></p>", esc(arg))),
@@ -920,10 +956,11 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
         .unwrap_or_default();
     for (i, (aid, no, score, amax)) in attempts.iter().enumerate() {
         attempts_html.push_str(&format!(
-            "<div class=attempt>Attempt {no} — <strong>{score:.1} / {amax:.0}</strong> auto-graded</div>"
+            "<details class=attempt{}><summary>attempt {no} · <strong>{score:.1} / {amax:.0}</strong> auto-graded</summary>",
+            if i == 0 { " open" } else { "" }
         ));
-        if i == 0 {
-            attempts_html.push_str("<table class=qdetail><tr><th>#</th><th>result</th></tr>");
+        {
+            attempts_html.push_str("<table class=qdetail><tr><th>q</th><th>question</th><th style=\"text-align:right\">result</th></tr>");
             let mut ds = db
                 .prepare("SELECT q_index, score, max, needs_review FROM question_scores WHERE attempt_id=?1 ORDER BY q_index")
                 .unwrap();
@@ -937,19 +974,15 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     None => String::from("(question removed from quiz)"),
                 };
                 let res = if review == 1 {
-                    format!("<span class=pending>⏳ pending agent review</span>")
+                    format!("<span class=pending>pending review</span>")
                 } else {
                     let s = score.unwrap_or(0.0);
-                    if s >= max - 1e-9 {
-                        format!("<span class=ok>✓ {:.1}/{:.1}</span>", s, max)
-                    } else {
-                        format!("<span class=wrong>✗ {:.1}/{:.1}</span>", s, max)
-                    }
+                    let word = if s >= max - 1e-9 { "<span class=ok>correct</span>" } else { "<span class=wrong>incorrect</span>" };
+                    format!("{} <span class=scnum>{:.1}/{:.1}</span>", word, s, max)
                 };
-                attempts_html.push_str(&format!("<tr><td>{}</td><td>{}</td></tr>", qi + 1, label));
-                attempts_html.push_str(&format!("<tr><td></td><td>{res}</td></tr>"));
+                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}</td><td class=sc>{}</td></tr>", qi + 1, label, res));
             }
-            attempts_html.push_str("</table>");
+            attempts_html.push_str("</table></details>");
         }
     }
 
@@ -970,11 +1003,11 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                 .map(|f| format!("<span class=badge>{}</span>", esc(f)))
                 .collect();
             form.push_str(&format!(
-                "<fieldset><legend>{}. {} <span class=max>[{:.1} pt{}]</span></legend>",
+                "<fieldset class=qcard><legend><span class=qnum>Q{}</span>{} <span class=max>{:.1} pt{}</span></legend>",
                 i + 1,
                 esc(&q.prompt),
                 maxv,
-                if fields.is_empty() { String::new() } else { format!(" {}", field_badges) }
+                if fields.is_empty() { String::new() } else { format!(" · {}", field_badges) }
             ));
             match q.kind {
                 QuestionKind::Mcq => {
@@ -996,31 +1029,45 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     q.tol.map(|t| format!("(within ±{t})")).unwrap_or_default()
                 )),
                 QuestionKind::Text => {
-                    form.push_str(&format!("<textarea name=q{i} rows=4></textarea>",));
-                    form.push_str("<p class=note>Free-text answers go to the reviewing agent.</p>");
+                    form.push_str(&format!("<textarea name=q{i} rows=4 placeholder=\"Type your answer\"></textarea>",));
+                    form.push_str("<p class=note>Free-text answers are graded by hand, not instantly.</p>");
                 }
             }
             form.push_str("</fieldset>");
         }
         form.push_str(&format!(
-            "<button>Submit answers</button><p class=note>{}",
+            "<div class=submitbar><button id=subbtn disabled>Submit answers</button><span class=attemptstate>answer a question to enable &nbsp;·&nbsp; {} &nbsp;·&nbsp; <span id=answered>0/{}</span> answered</span></div>",
             match limit {
-                Some(l) => format!("Attempt {} of {}.", used + 1, l),
-                None => "Unlimited attempts.".to_string(),
-            }
+                Some(l) => format!("attempt {} of {}", used + 1, l),
+                None => "unlimited attempts".to_string(),
+            },
+            quiz.questions.len()
         ));
         form.push_str("</form>");
     }
 
+    let qname = format!("{} quiz", humanize_slug(&quiz.id));
+    if !attempts_html.is_empty() {
+        let best = attempts.iter().fold((0f64, 0f64), |acc, (_, _, sc, mx)| if *sc > acc.0 { (*sc, *mx) } else { acc });
+        attempts_html = format!("<div class=past><div class=pasthead>final grade: <strong>{:.1} / {:.0}</strong> · best of {} attempt(s)</div>{}</div>", best.0, best.1, attempts.len(), attempts_html);
+    }
+    let live_heading = if blocked { String::new() } else { format!("<h3 class=livehead>Attempt {} — in progress</h3>", used + 1) };
     let body = format!(
-        "<h1>Quiz: {}</h1><p class=note><a href=/m/{}>← back to {}</a></p>{}{}",
-        esc(&quiz.id),
-        esc(&dir),
+        "{}<h1>{}</h1><div class=meta><span class=mchip>AUTO-GRADED</span><span class=mchip>{} QUESTIONS</span><a class=mchip href=\"/m/{}\">&larr; back to module</a></div>{}{}{}<script>(function(){{var b=document.getElementById('subbtn');if(!b)return;var f=b.closest('form');if(!f)return;var st=document.getElementById('answered');var N={};function upd(){{var n=f.querySelectorAll('input[type=radio]:checked,textarea:not(:placeholder-shown),input[type=number]:not(:placeholder-shown)').length;st.textContent=n+'/'+N;b.disabled=(n===0);b.textContent='Submit answers';}}f.addEventListener('change',upd);f.addEventListener('input',upd);upd();}})();</script>",
+        crumbs(&[
+            (nav_title().as_str(), Some("/")),
+            (module_title(&snap, &dir).as_str(), Some(&format!("/m/{}", dir))),
+            (qname.as_str(), None),
+        ]),
+        esc(&qname),
+        quiz.questions.len(),
         esc(&dir),
         attempts_html,
-        form
+        live_heading,
+        form,
+        quiz.questions.len()
     );
-    Html(page_shell(&format!("Quiz — {}", quiz.id), Some(&name), &body)).into_response()
+    Html(page_shell(&qname, Some(&name), &body)).into_response()
 }
 
 async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, Form(answers): Form<HashMap<String, String>>) -> Response {
@@ -1490,11 +1537,12 @@ fn radar_svg(axes: &[(String, f64)]) -> String {
     for k in 1..=4 {
         let rr = r * k as f64 / 4.0;
         let pts: String = (0..n).map(|i| { let (x, y) = pt(i, rr); format!("{:.1},{:.1} ", x, y) }).collect();
-        svg.push_str(&format!(r##"<polygon points="{pts}" fill="none" stroke="#46608a" stroke-width="1.8"/>"##));
+        svg.push_str(&format!(r##"<polygon points="{pts}" fill="none" stroke="#4e6a94" stroke-width="1.8"/>"##));
+        svg.push_str(&format!(r##"<text x="{:.1}" y="{:.1}" fill="#5d7396" font-size="10" font-family="ui-monospace,monospace" text-anchor="start">{}%</text>"##, cx + 4.0, cy - rr + 10.0, k * 25));
     }
     for (i, (label, mastery)) in axes.iter().enumerate() {
         let (x, y) = pt(i, r);
-        svg.push_str(&format!(r##"<line x1="{cx}" y1="{cy}" x2="{x:.1}" y2="{y:.1}" stroke="#46608a" stroke-width="1.8"/>"##));
+        svg.push_str(&format!(r##"<line x1="{cx}" y1="{cy}" x2="{x:.1}" y2="{y:.1}" stroke="#4e6a94" stroke-width="1.8"/>"##));
         let (lx, ly) = pt(i, r + 26.0); let ly = ly.max(14.0);
         let ly2 = ly + 15.0;
         svg.push_str(&format!(
@@ -1551,11 +1599,39 @@ async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
             .map(|(_, label, sc, mx)| (label.clone(), if *mx > 0.0 { sc / mx } else { 0.0 }))
             .collect::<Vec<_>>(),
     );
-    let mut body = format!("<h1>Competency radar</h1>{svg}<table class=qdetail><tr><th>field</th><th>mastery</th></tr>");
-    for (_, label, sc, mx) in &axes {
-        body.push_str(&format!("<tr><td>{}</td><td>{:.1} / {:.1}</td></tr>", esc(label), sc, mx));
+    let takeaway;
+    {
+        let mut ranked: Vec<(&String, f64, f64, f64)> = axes.iter().map(|(_, l, sc, mx)| (l, if *mx > 0.0 { *sc / *mx } else { 0.0 }, *sc, *mx)).collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let graded: Vec<&(&String, f64, f64, f64)> = ranked.iter().filter(|r| r.3 > 0.0).collect();
+        if graded.is_empty() {
+            takeaway = "Nothing graded yet — quiz scores, lab grades and grade-drop files all feed this radar.".to_string();
+        } else {
+            let ungraded: Vec<String> = ranked.iter().filter(|r| r.3 == 0.0).map(|r| esc(r.0)).collect();
+            let weak = graded.last().unwrap();
+            let mut line = if weak.1 < 0.85 {
+                format!("Focus next: <strong>{}</strong>, your weakest graded field at {:.0}%.", esc(weak.0), weak.1 * 100.0)
+            } else {
+                format!("Strong across every graded field ({:.0}% or better).", weak.1 * 100.0)
+            };
+            if !ungraded.is_empty() { line.push_str(&format!(" Nothing counts yet in {} — graded work there will move the radar.", ungraded.join(", "))); }
+            takeaway = line;
+        }
     }
-    body.push_str("</table><p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions, grade drop files (grades/*.json). Fields with no graded work sit at 0.</p>");
+    let mut body = String::new();
+    body.push_str(&crumbs(&[(nav_title().as_str(), Some("/")), ("Competency radar", None)]));
+    body.push_str("<h1>Competency radar</h1>");
+    body.push_str(&format!("<div class=takeaway>{}</div>", takeaway));
+    body.push_str(&format!("<div class=radar2col>{}<div><h2 style=\"margin-top:0\">Mastery by field</h2><table class=mastery>", svg));
+    for (_, label, sc, mx) in &axes {
+        let pct = if *mx > 0.0 { *sc / *mx } else { 0.0 };
+        body.push_str(&format!(
+            "<tr><td class=mname>{}</td><td><div class=mbar><i style=\"width:{:.0}%\"></i></div></td><td class=mscore>{:.0}% &nbsp;{:.1}/{:.1}</td></tr>",
+            esc(label), pct * 100.0, pct * 100.0, sc, mx
+        ));
+    }
+    body.push_str("</table></div></div>");
+    body.push_str("<p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions, grade drop files (grades/*.json). Fields with no graded work sit at 0.</p>");
     Html(page_shell("Competency radar", Some(&name), &body)).into_response()
 }
 
@@ -1610,7 +1686,7 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
         if cfg.features.uploads {
             let s = a.submission.as_ref().unwrap();
             body.push_str(&format!(
-                "<form method=post enctype=multipart/form-data><input type=file name=file multiple><button type=submit>Upload</button></form><p class=note>Accepts {} · up to {} file(s) · {} MB max</p>",
+                "<form method=post enctype=multipart/form-data class=upload><div class=dropzone><input type=file name=file multiple> <button type=submit>Upload files</button></div></form><p class=note>Accepts {} · up to {} file(s) · {} MB max</p>",
                 esc(&s.accept.join(", ")),
                 s.max_files.unwrap_or(5),
                 s.max_mb.unwrap_or(20)
@@ -2066,37 +2142,105 @@ fn esc(s: &str) -> String {
 }
 
 const SHELL_CSS: &str = r###"
-body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0a0f18 linear-gradient(180deg,#000000 0,#03060b 40px,#060a12 110px,#0a0f18 230px) no-repeat;background-attachment:fixed;color:#c6d3e4;}
-body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
-nav{display:flex;gap:16px;align-items:center;padding:8px 26px;background:transparent;}
-.signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
-nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
-nav form{margin-left:auto}main{max-width:1020px;margin:22px auto;padding:26px 22px 48px;}
+:root{--bg:#04070d;--panel:#0b1220;--panel2:#111b2e;--line:#1c2739;--line2:#2c3d58;
+--tx:#d6e0ec;--dim:#8ea0b8;--faint:#5e7189;--gold:#ffb43a;--gold2:#d69428;--grn:#43d18c;--red:#ff6d63;--lnk:#93bdf5;}
+body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0a0f18 linear-gradient(180deg,#000000 0,#03060b 40px,#060a12 110px,#0a0f18 230px) no-repeat;background-attachment:fixed;color:var(--tx);}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id=n%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.15' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.2 -0.38 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.2 -0.38 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.2 -0.38'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");mix-blend-mode:screen;}
+nav{border-bottom:1px solid var(--line);background:rgba(4,7,13,.72);}
+.navin{max-width:1080px;margin:0 auto;padding:10px 22px;display:flex;align-items:center;gap:14px;}
+nav strong{color:#eef4ff;font-size:14.5px}
+nav .tag{font:10.5px ui-monospace,monospace;color:var(--faint);letter-spacing:.14em;text-transform:uppercase;border:1px solid var(--line);padding:2px 7px;border-radius:2px;}
+nav form{margin-left:auto}
+.linkbtn{background:none;border:0;color:var(--dim);font:13px system-ui,sans-serif;cursor:pointer;padding:0;}
+.linkbtn:hover{color:var(--tx);text-decoration:underline}
+main{max-width:1080px;margin:22px auto;padding:24px 22px 60px;}
 main:empty{display:none}
-a{color:#8fc4f0}h1{color:#f1f5f9}
-.badge{background:#182338;border:1px solid #24344f;border-radius:4px;padding:1px 7px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8ea6c4;margin-right:6px;}
-.chip{background:#141f33;border:1px solid #223048;border-radius:4px;padding:1px 7px;font-size:11.5px;color:#7f92ad;margin-right:6px;}
-.copybtn{background:#233250;border:1px solid #33466b;border-radius:4px;color:#cbd5e1;font-size:11px;padding:2px 7px;margin-left:4px;cursor:pointer;}
-.due{color:#f59e0b;font-size:12.5px}.bad{color:#f87171}.overdue{color:#f87171;font-size:12.5px}
-.score{color:#94a3b8;font-size:13px}
-.quiz-cta{display:inline-block;border:1px solid #2a3b58;border-radius:8px;background:linear-gradient(180deg,#13203a,#0d1626);padding:12px 22px;margin:16px 0;transition:border-color .15s,box-shadow .15s;box-shadow:0 0 0 rgba(245,197,99,0);}
-.quiz-cta:hover{border-color:#f5c563;box-shadow:0 0 16px rgba(245,197,99,0.12);}
-.quiz-cta a{color:#f5c563;text-decoration:none;font-weight:600;}
-.qslug{color:#7d92b3;font:12px ui-monospace,monospace;font-weight:400;}
-.quiz-cta:hover{box-shadow:0 0 18px rgba(245,197,99,0.14);}
-.quiz-cta a:hover{text-decoration:none;color:#ffd98a;}
-.attempt{margin:12px 0 6px;color:#e2e8f0}table.qdetail{border-collapse:collapse;margin:6px 0 14px}
-.qdetail th{text-align:left;color:#5f7599;font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:2px 10px}
-.qdetail td{padding:2px 10px;color:#94a3b8}
-.ok{color:#34d399}.wrong{color:#f87171}.pending{color:#f59e0b}
-fieldset{border:1px solid #1c2740;background:#0d1424;margin:12px 0;padding:12px 16px;}
-legend{color:#f1f5f9;font-weight:600}.max{color:#64748b;font-weight:400;font-size:13px}
-.opts label,.qtruefalse label{display:block;margin:4px 0}
-textarea{width:100%;background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;box-sizing:border-box;}
-.note{color:#64748b;font-size:13px}
-iframe.embed{width:100%;height:340px;border:1px solid #1c2740;background:#000;}
-form label{display:block;margin:10px 0}input{background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;width:260px;}
-button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:700;padding:7px 15px;cursor:pointer;letter-spacing:.04em;}
+a{color:var(--lnk);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+h1{color:#f2f6fb;font-size:26px;font-weight:700;letter-spacing:-.01em;margin:6px 0 4px;}
+h2{color:#e7eef7;font-size:17px;font-weight:650;margin:26px 0 6px}
+h3{color:#dbe6f3;font-size:14.5px;font-weight:600;margin:20px 0 4px}
+.crumbs{font-size:13px;color:var(--faint);margin:0 0 2px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.crumbs .sep{color:#33445e}
+.crumbs a{color:var(--dim)}
+.crumbs a:hover{color:var(--tx)}
+.crumbs .here{color:var(--tx)}
+.meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 20px;color:var(--dim);font-size:12.5px;}
+.meta .mchip{font:11px ui-monospace,monospace;letter-spacing:.06em;color:var(--faint);padding:2px 2px;}
+.meta .mchip:after{content:"·";margin-left:9px;color:#2b3b52}
+.meta .mchip:last-child:after{content:none}
+a.mchip{border:1px solid var(--line2);border-radius:2px;color:var(--dim);padding:2px 9px}
+a.mchip:hover{border-color:var(--gold);color:var(--tx);text-decoration:none}
+.badge,.chip{background:var(--panel2);border:1px solid var(--line2);border-radius:2px;padding:1px 7px;font-size:11px;color:#a9bcd6;letter-spacing:.05em}
+.due{color:var(--gold2);font-size:12.5px}.bad{color:var(--red)}.overdue{color:var(--red);font-weight:600;font-size:12.5px}
+.score{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.prose{max-width:68ch}
+.prose p{margin:14px 0}
+.prose code{background:#101a2c;border:1px solid #243349;border-radius:2px;padding:1px 6px;font:13.5px ui-monospace,monospace;color:#ffd9a0;white-space:nowrap}
+.helpbox{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:12px 16px;margin:30px 0 0;font-size:13.5px;color:var(--dim)}
+.helpbox strong{color:var(--tx)}
+.pager{display:flex;justify-content:space-between;gap:16px;margin:44px 0 0;border-top:1px solid var(--line);padding-top:16px}
+.pager a{border:1px solid var(--line2);border-radius:3px;padding:9px 16px;color:var(--tx);display:block;min-width:180px}
+.pager a:hover{border-color:var(--gold);text-decoration:none;background:var(--panel)}
+.pager .dir{font:10.5px ui-monospace,monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);display:block;margin-bottom:2px}
+.pager .spacer{flex:1}
+button{background:var(--gold);border:0;border-radius:3px;color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;cursor:pointer;}
+button:hover{background:#ffc55c}
+button:disabled{background:#33405a;color:#7e91ab;cursor:not-allowed}
+.ghost{background:transparent;border:1px solid var(--line2);color:var(--tx);}
+.ghost:hover{border-color:var(--gold);background:var(--panel)}
+.btnprimary{display:inline-block;background:var(--gold);color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;border-radius:3px;}
+.btnprimary:hover{background:#ffc55c;text-decoration:none}
+.copybtn{background:var(--panel2);border:1px solid var(--line2);border-radius:2px;color:var(--dim);font-size:11px;padding:2px 8px;cursor:pointer}
+.qslug{font:11px ui-monospace,monospace;color:var(--faint)}
+.radar2col{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:36px;align-items:center;margin-top:10px}
+@media (max-width:860px){.radar2col{grid-template-columns:1fr}}
+fieldset.qcard{border:1px solid var(--line);background:var(--panel);margin:14px 0;padding:14px 18px;border-radius:3px;}
+fieldset.qcard legend{color:#f2f6fb;font-weight:600;font-size:14.5px;padding:0 6px;}
+.qnum{font:11px ui-monospace,monospace;color:var(--gold2);border:1px solid #4d3c1d;background:#1a130a;border-radius:2px;padding:1px 7px;margin-right:8px;}
+.max{color:var(--faint);font-weight:400;font-size:12.5px;font-variant-numeric:tabular-nums}
+.opts{margin-top:10px}
+.opts label,.qtruefalse label{display:flex;gap:11px;align-items:center;margin:0;padding:8px 10px;border-radius:3px;cursor:pointer;color:var(--tx);font-size:14.5px;border:1px solid transparent;}
+.opts label:hover,.qtruefalse label:hover{background:var(--panel2)}
+input[type=radio]{appearance:none;-webkit-appearance:none;width:15px;height:15px;flex:none;border:1.5px solid #465b7d;border-radius:2px;background:var(--panel2);margin:0;}
+input[type=radio]:checked{background:var(--gold);border-color:var(--gold);box-shadow:inset 0 0 0 2px #171207;}
+textarea{width:100%;background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:9px;box-sizing:border-box;border-radius:3px;font:14px ui-monospace,monospace}
+.note{color:var(--dim);font-size:13px}
+.submitbar{display:flex;gap:14px;align-items:center;margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--line)}
+.past{border:1px solid var(--line);border-left:2px solid #4a6a94;background:var(--panel);padding:14px 18px;margin:22px 0 10px}
+.pasthead{font-size:13.5px;color:var(--dim);margin-bottom:4px}
+.pasthead strong{color:var(--grn)}
+.livehead{margin:24px 0 8px;color:var(--tx);font-size:14px;font-weight:650}
+.linkbtn{color:#a4b6ce}
+.btnprimary{font-size:14px;padding:10px 20px}
+.pager a{font-size:14.5px;border-color:#3a4d6b}
+.submitbar .attemptstate{font:12px ui-monospace,monospace;color:var(--dim)}
+.attempt{margin:10px 0;font-size:13.5px;color:var(--dim)}
+details.attempt summary{cursor:pointer;padding:2px 0}
+details.attempt summary:hover{color:var(--tx)}
+details.attempt[open] summary{margin-bottom:6px}
+.attempt strong{color:var(--tx);font-variant-numeric:tabular-nums}
+table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:680px}
+.qdetail th{text-align:left;color:var(--faint);font:10.5px ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase;padding:6px 10px;border-bottom:1px solid var(--line)}
+.qdetail td{padding:7px 10px;color:var(--dim);border-bottom:1px solid #131c2b;font-size:13.5px}
+.qdetail td.sc{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scnum{color:var(--faint);font:12px ui-monospace,monospace;margin-left:8px}
+.ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:var(--gold2)}
+iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;border-radius:3px;}
+form.upload label{display:block;margin:10px 0;color:var(--dim);font-size:13.5px}
+input[type=text],input[type=password],input[type=number],input[type=file]{background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:8px 10px;border-radius:3px;font:inherit;}
+input[type=number]{width:180px}
+.dropzone{border:1px dashed #35476300;border:1px dashed var(--line2);border-radius:3px;background:var(--panel);padding:22px;margin:14px 0;}
+.loginbox{max-width:380px;border:1px solid var(--line);background:var(--panel);border-radius:3px;padding:22px 24px;margin:40px auto;}
+.mastery{width:100%;border-collapse:collapse;max-width:420px}
+.mastery td{padding:8px 6px;border-bottom:1px solid #131c2b;font-size:13.5px;vertical-align:middle}
+.mastery .mname{color:var(--tx)}
+.mastery .mscore{text-align:right;font:12px ui-monospace,monospace;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mbar{height:10px;background:#0d1626;border:1px solid var(--line);border-radius:2px;position:relative}
+.mbar i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#1d7a52,#43d18c);}
+.takeaway{border:1px solid var(--line);border-left:2px solid var(--grn);background:var(--panel);padding:12px 16px;margin:18px 0 26px;font-size:13.5px;color:var(--dim)}
+.takeaway strong{color:var(--tx)}
 /* dashboard: night sky + constellation */
 .sky{position:relative;overflow:hidden;width:100%;box-sizing:border-box;min-height:520px;background:radial-gradient(125% 95% at 50% 40%,rgba(0,0,0,0) 48%,rgba(0,0,0,0.60) 100%),radial-gradient(38% 16% at 16% 22%,rgba(122,152,228,0.035) 0%,rgba(0,0,0,0) 70%),radial-gradient(30% 13% at 74% 12%,rgba(150,130,210,0.03) 0%,rgba(0,0,0,0) 70%),linear-gradient(112deg,rgba(0,0,0,0) 32%,rgba(168,192,248,0.045) 44%,rgba(196,212,255,0.06) 50%,rgba(126,156,222,0.03) 57%,rgba(0,0,0,0) 68%),radial-gradient(46% 20% at 22% 58%,rgba(250,152,62,0.20) 0%,rgba(190,102,52,0.09) 34%,rgba(0,0,0,0) 66%),radial-gradient(38% 16% at 76% 64%,rgba(236,132,58,0.15) 0%,rgba(154,84,46,0.06) 32%,rgba(0,0,0,0) 62%),radial-gradient(78% 13% at 50% 68%,rgba(244,142,60,0.10) 0%,rgba(120,70,40,0.04) 40%,rgba(0,0,0,0) 70%),linear-gradient(180deg,#000000 0%,#02040c 38%,#050b16 64%,#081120 86%,#0a1624 100%);padding:20px 0 0;}
 .forest{position:absolute;left:0;right:0;bottom:0;width:100%;height:222px;display:block;z-index:3;}
@@ -2332,17 +2476,63 @@ fn fmt_due(d: &str) -> String {
     d.to_string()
 }
 
+fn humanize_slug(s: &str) -> String {
+    let mut t = s.to_lowercase();
+    for pre in ["quiz-", "q-", "assignment-", "lab-"] {
+        if t.starts_with(pre) { t = t[pre.len()..].to_string(); }
+    }
+    while t.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        t = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-' || c == '_').to_string();
+    }
+    if t.ends_with(|c: char| c.is_ascii_digit()) && t.contains('-') {
+        if let Some(i) = t.rfind('-') {
+            if t[i + 1..].chars().all(|c| c.is_ascii_digit()) { t.truncate(i); }
+        }
+    }
+    let words: Vec<String> = t
+        .split(|c| c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+        .map(|w| { let mut ch = w.chars(); match ch.next() { Some(c) => c.to_uppercase().collect::<String>() + ch.as_str(), None => String::new() } })
+        .collect();
+    if words.is_empty() { s.to_string() } else { words.join(" ") }
+}
+
+fn crumbs(parts: &[(&str, Option<&str>)]) -> String {
+    let mut out = String::from("<div class=crumbs>");
+    for (i, (label, href)) in parts.iter().enumerate() {
+        if i > 0 { out.push_str("<span class=sep>/</span>"); }
+        match href {
+            Some(h) => out.push_str(&format!("<a href=\"{}\">{}</a>", h, esc(label))),
+            None => out.push_str(&format!("<span class=here>{}</span>", esc(label))),
+        }
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn module_title(snap: &Snapshot, dir: &str) -> String {
+    snap.outcome.modules.iter().find(|m| m.name == dir).map(|m| {
+        m.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Page(pg) if !pg.title.is_empty() => Some(pg.title.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| humanize_slug(&m.name))
+    }).unwrap_or_else(|| dir.to_string())
+}
+
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let nav = if body.starts_with("</main>") {
         String::new() // dashboard: sky is the top of the page; no nav band
     } else {
     match student {
         Some(_) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
-            "<nav><strong>{}</strong><form method=post action=/logout><button class=linkbtn>sign out</button></form></nav>",
+            "<nav><div class=navin><strong>{}</strong><form method=post action=/logout><button class=linkbtn>sign out</button></form></div></nav>",
             esc(&nav_title())
         ),
-        Some(_) => format!("<nav><strong>{}</strong></nav>", esc(&nav_title())),
-        None => format!("<nav><strong>{}</strong></nav>", esc(&nav_title())),
+        Some(_) => format!("<nav><div class=navin><strong>{}</strong></div></nav>", esc(&nav_title())),
+        None => format!("<nav><div class=navin><strong>{}</strong></div></nav>", esc(&nav_title())),
     }
     };
     format!(

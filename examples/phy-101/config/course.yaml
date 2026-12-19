@@ -19,5 +19,6 @@ late_policy:
 
 competency_fields:
   - { id: kinematics, label: "Kinematics" }
+  - { id: dynamics, label: "Dynamics" }
   - { id: energy, label: "Energy & Work" }
   - { id: lab_skills, label: "Lab Technique" }
