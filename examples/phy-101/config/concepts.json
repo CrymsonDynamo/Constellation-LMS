@@ -1,0 +1,35 @@
+{
+  "concepts": [
+    {
+      "id": "units",
+      "label": "Units & Measurement",
+      "blurb": "SI units, uncertainty, dimensional thinking — the vocabulary of everything below.",
+      "items": []
+    },
+    {
+      "id": "newton",
+      "label": "Newton's Laws",
+      "blurb": "Force, mass, acceleration: F = ma. The gateway concept of the course.",
+      "items": ["quiz-forces-1"]
+    },
+    {
+      "id": "work",
+      "label": "Work & Energy",
+      "blurb": "Energy transfer and conservation — why the pendulum keeps returning.",
+      "items": ["quiz-energy-1"]
+    },
+    {
+      "id": "lab",
+      "label": "Lab Technique",
+      "blurb": "Measure, repeat, estimate error: grade the measurement, not just the number.",
+      "items": ["hw-energy-1"]
+    },
+    {
+      "id": "waves",
+      "label": "Waves",
+      "blurb": "Periodic motion generalizes the pendulum. It lights up when you get there.",
+      "items": []
+    }
+  ],
+  "links": [["units", "newton"], ["newton", "work"], ["work", "lab"], ["work", "waves"]]
+}

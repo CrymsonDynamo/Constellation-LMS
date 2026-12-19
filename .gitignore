@@ -34,3 +34,4 @@ uploads/
 clm.keys
 server_run.py
 server_late.py
+server.log

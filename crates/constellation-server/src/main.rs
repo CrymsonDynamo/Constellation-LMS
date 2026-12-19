@@ -30,7 +30,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value as JValue};
 use tokio::sync::RwLock;
 
-use constellation_core::models::{Assignment, Question, QuestionKind};
+use constellation_core::models::{Assignment, ConceptLink, Question, QuestionKind};
 use constellation_core::{load_course, validate, Directive, Item, LoadOutcome, ModuleDir, Page};
 
 #[derive(Parser)]
@@ -411,65 +411,6 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
             .unwrap_or_default()
     };
 
-    // Coursework itself stays off the dashboard: the module header links to it.
-    let item_html = |m: &ModuleDir, item: &Item| -> (Option<String>, Option<String>) {
-        match item {
-            Item::Page(_) => (None, None),
-            Item::Quiz { file, parsed } => {
-                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or(&parsed.id);
-                let score_html = match scores.get(&parsed.id) {
-                    Some((used, best, max)) => format!(
-                        " <span class=score>{used} attempt{} · best {:.1}/{:.0}</span>",
-                        if *used == 1 { "" } else { "s" },
-                        best,
-                        max
-                    ),
-                    None => " <span class=score>not attempted</span>".to_string(),
-                };
-                (
-                    None,
-                    Some(format!(
-                        "<li><span class=badge>quiz</span> <a href=\"/m/{}/quiz/{}\">{}</a>{}</li>",
-                        esc(&m.name),
-                        esc(stem),
-                        esc(&parsed.id),
-                        score_html
-                    )),
-                )
-            }
-            Item::Assignment { file, parsed: a } => {
-                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or(&a.id);
-                let title = a.title.as_deref().unwrap_or(&a.id);
-                let due_html = match (cfg.features.deadlines, &a.due) {
-                    (true, Some(d)) => {
-                        if d.as_str() < now.as_str() {
-                            format!(" <span class=overdue>overdue — was due {}</span>", esc(d))
-                        } else {
-                            format!(" <span class=due>due {}</span>", esc(d))
-                        }
-                    }
-                    _ => String::new(),
-                };
-                let upload = if a.submission.as_ref().is_some_and(|s| s.mode == "upload") {
-                    " <span class=badge>upload</span>"
-                } else {
-                    ""
-                };
-                (
-                    if cfg.features.deadlines { a.due.clone() } else { None },
-                    Some(format!(
-                        "<li><span class=badge>assignment</span> <a href=\"/m/{}/assignment/{}\">{}</a>{}{}</li>",
-                        esc(&m.name),
-                        esc(stem),
-                        esc(title),
-                        upload,
-                        due_html
-                    )),
-                )
-            }
-        }
-    };
-
     let sites_of = |m: &ModuleDir| -> Vec<String> {
         m.items
             .iter()
@@ -506,78 +447,220 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     };
 
     let mut body = String::new();
-    body.push_str(&format!("<h1>{}</h1>", esc(&cfg.course.title)));
-    if let Some(term) = &cfg.course.term {
-        body.push_str(&format!("<p class=term>{}</p>", esc(term)));
+
+    // ---------- submission status map for feed chips ----------
+    let submissions: HashMap<String, (String, Option<f64>, Option<f64>)> = {
+        let db = st.0.db.lock().unwrap();
+        let mut m = HashMap::new();
+        let mut q = db
+            .prepare("SELECT assignment_id, status, score, max FROM submissions WHERE student_id=?1")
+            .unwrap();
+        if let Ok(rows) = q.query_map([&sid], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?))
+        }) {
+            for row in rows.flatten() {
+                m.insert(row.0, (row.1, row.2, row.3));
+            }
+        }
+        m
+    };
+
+    // ---------- learning constellation data ----------
+    let mut item_ratio: HashMap<String, f64> = HashMap::new();
+    let mut item_href: HashMap<String, String> = HashMap::new();
+    for m in &snap.outcome.modules {
+        for item in &m.items {
+            match item {
+                Item::Quiz { file, parsed } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    item_href.insert(parsed.id.clone(), format!("/m/{}/quiz/{}", esc(&m.name), esc(stem)));
+                    if let Some((_, best, max)) = scores.get(&parsed.id) {
+                        if *max > 0.0 {
+                            item_ratio.insert(parsed.id.clone(), (*best / *max).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                Item::Assignment { file, parsed } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    item_href.insert(parsed.id.clone(), format!("/m/{}/assignment/{}", esc(&m.name), esc(stem)));
+                    if let Some((_, Some(sc), Some(mx))) = submissions.get(&parsed.id) {
+                        if *mx > 0.0 {
+                            item_ratio.insert(parsed.id.clone(), (sc / mx).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                Item::Page(_) => {}
+            }
+        }
+    }
+    let mut payload: Option<serde_json::Value> = None;
+    if let Some(cf) = &snap.outcome.concepts {
+        let mut out_c = Vec::new();
+        for c in &cf.concepts {
+            let ratios: Vec<f64> = c.items.iter().filter_map(|i| item_ratio.get(i).copied()).collect();
+            let progress = if ratios.is_empty() {
+                0.0
+            } else {
+                ratios.iter().sum::<f64>() / ratios.len() as f64
+            };
+            let href = c.items.iter().find_map(|i| item_href.get(i)).cloned();
+            out_c.push(serde_json::json!({
+                "id": c.id, "label": c.label, "blurb": c.blurb, "items": c.items,
+                "progress": (progress * 100.0).round() / 100.0,
+                "href": href, "x": c.x, "y": c.y,
+            }));
+        }
+        let out_l: Vec<[String; 2]> = cf.links.iter().map(|ConceptLink(a, b)| [a.clone(), b.clone()]).collect();
+        payload = Some(serde_json::json!({"concepts": out_c, "links": out_l}));
     }
 
-    if cfg.features.dashboard_order.as_deref() == Some("due_date") {
-        // Flatten everything and sort by due date (undated work keeps syllabus order, last).
-        let mut flat: Vec<((u8, String, usize, usize), String)> = Vec::new();
-        for (mi, m) in snap.outcome.modules.iter().enumerate() {
-            for (ii, item) in m.items.iter().enumerate() {
-                let (due, html) = item_html(m, item);
-                let Some(html) = html else { continue };
-                let key = match &due {
-                    Some(d) => (0u8, d.clone()),
-                    None => (1u8, String::new()),
-                };
-                flat.push(((key.0, key.1, mi, ii), html.replace("<li>", &format!("<li><span class=chip>{}</span> ", esc(&m.name)))));
-            }
-        }
-        flat.sort_by(|a, b| a.0.cmp(&b.0));
-        body.push_str("<ul class=syllabus>");
-        for (_, html) in flat {
-            body.push_str(&html);
-        }
-        body.push_str("</ul>");
-    } else {
-        body.push_str("<ol class=syllabus>");
-        for m in &snap.outcome.modules {
-            let done = completions.iter().filter(|(d, _)| *d == m.name).count();
-            let done_html = if done > 0 {
-                format!(" <span class=ok>✓ {done} interactive{} completed</span>", if done == 1 { "" } else { "s" })
-            } else {
-                String::new()
-            };
-            body.push_str(&format!(
-                "<li><div class=modname><a href=/m/{}>{}</a>{}</div><ul>",
-                esc(&m.name),
-                esc(&m.name),
-                done_html
-            ));
-            for item in &m.items {
-                if let Some(html) = item_html(m, item).1 {
-                    body.push_str(&html);
+    // ---------- hero: night sky + constellation ----------
+    body.push_str("<section class=sky aria-label=\"learning constellation\">");
+    body.push_str("<div class=stars id=stars></div><div class=shooters id=shooters></div>");
+    body.push_str(&format!(
+        "<div class=sky-head><span class=kicker>{}</span><h1>{}</h1></div>",
+        esc(cfg.course.term.as_deref().unwrap_or("self-paced")),
+        esc(&cfg.course.title)
+    ));
+    body.push_str("<div id=constel></div>");
+    if payload.is_none() {
+        body.push_str("<p class=empty-map>The agent has not plotted the concept map yet — add <code>config/concepts.json</code>.</p>");
+    }
+    body.push_str("</section>");
+
+    // ---------- lower grid: coursework feed (left) + radar (right) ----------
+    body.push_str("<div class=dashgrid><section class=feedwrap>");
+    body.push_str("<div class=sec-label>COURSEWORK</div>");
+
+    let mut past: Vec<(String, String)> = Vec::new();
+    let mut future: Vec<(String, String)> = Vec::new();
+    let mut now_undated: Vec<String> = Vec::new();
+    let entry = |badge: &str, href: &str, title: &str, meta: String, module: Option<&str>| -> String {
+        let chip = match module {
+            Some(mm) => format!("<span class=chip>{}</span>", esc(mm)),
+            None => String::new(),
+        };
+        format!(
+            "<div class=entry><a class=item href=\"{}\">{}</a><span class=badge>{}</span>{}<span class=meta>{}</span></div>",
+            href, esc(title), badge, chip, meta
+        )
+    };
+    for m in &snap.outcome.modules {
+        for item in &m.items {
+            match item {
+                Item::Page(_) => {}
+                Item::Quiz { file, parsed } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    let meta = match scores.get(&parsed.id) {
+                        Some((used, best, max)) => format!(
+                            "{} attempt{} · best {:.1}/{:.0}",
+                            used,
+                            if *used == 1 { "" } else { "s" },
+                            best,
+                            max
+                        ),
+                        None => "not attempted".to_string(),
+                    };
+                    now_undated.push(entry(
+                        "quiz",
+                        &format!("/m/{}/quiz/{}", esc(&m.name), esc(stem)),
+                        &parsed.id,
+                        meta,
+                        Some(&m.name),
+                    ).replace("<div class=entry>", &format!("<div class=\"entry\" data-item=\"{}\">", esc(&parsed.id))));
+                }
+                Item::Assignment { file, parsed: a } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&a.id);
+                    let title = a.title.as_deref().unwrap_or(&a.id);
+                    let href = format!("/m/{}/assignment/{}", esc(&m.name), esc(stem));
+                    let mut meta_bits: Vec<String> = Vec::new();
+                    if a.submission.as_ref().is_some_and(|s| s.mode == "upload") {
+                        meta_bits.push("upload".into());
+                    }
+                    match submissions.get(&a.id) {
+                        Some((_, Some(sc), Some(mx))) => meta_bits.push(format!("graded {:.1}/{:.0}", sc, mx)),
+                        Some((status, _, _)) => meta_bits.push(format!("submitted — {status}")),
+                        None => meta_bits.push("no submission".into()),
+                    }
+                    let meta = meta_bits.join(" · ");
+                    let html_base = |extra: String| -> String {
+                        let chip = format!("<span class=chip>{}</span>", esc(&m.name));
+                        format!(
+                            "<div class=\"entry\" data-item=\"{id}\"><a class=item href=\"{href}\">{title}</a><span class=badge>assignment</span>{chip}<span class=meta>{extra}{meta}</span></div>",
+                            id = esc(&a.id), href = href, title = esc(title), chip = chip, extra = extra, meta = meta
+                        )
+                    };
+                    match (cfg.features.deadlines, &a.due) {
+                        (true, Some(d)) => {
+                            if d.as_str() < now.as_str() {
+                                past.push((d.clone(), html_base(format!("<span class=overdue>overdue · was due {} · </span>", esc(d)))));
+                            } else {
+                                future.push((d.clone(), html_base(format!("<span class=due>due {} · </span>", esc(d)))));
+                            }
+                        }
+                        _ => now_undated.push(html_base(String::new())),
+                    }
                 }
             }
-            for name in sites_of(m) {
-                body.push_str(&format!("<li><span class=badge>site</span> <a href=\"/sites/{}\">{}</a></li>", esc(&name), esc(&name)));
-            }
-            for (url, cred, param) in labs_of(m) {
-                // cred + param=<q> appends the access key to the link's query string:
-                // sidecars that log in from a query param (Jupyter, Gradio, ...) get auto-login.
-                let href = match (&cred, &param) {
-                    (Some(c), Some(p)) => format!("{}{}{}={}", url, if url.contains('?') { "&" } else { "?" }, p, c),
-                    _ => url.clone(),
-                };
-                let key_html = match &cred {
-                    Some(c) => {
-                        let safe = c.replace('\'', "").replace('"', "");
-                        format!(
-                            " <span class=chip>key <code>{}</code><button class=copybtn onclick=\"navigator.clipboard.writeText('{}')\">copy</button></span>",
-                            esc(c), safe
-                        )
-                    }
-                    None => String::new(),
-                };
-                body.push_str(&format!("<li><span class=badge>lab</span> <a href=\"{}\" target=_blank>Lab tool</a>{}</li>", esc(&href), key_html));
-            }
-            body.push_str("</ul></li>");
         }
-        body.push_str("</ol>");
+        let done = completions.iter().filter(|(d, _)| *d == m.name).count();
+        if done > 0 {
+            now_undated.push(entry(
+                "interactive",
+                &format!("/m/{}", esc(&m.name)),
+                &format!("{} interactive{} completed", m.name, if done == 1 { "" } else { "s" }),
+                "&#10003; lit".to_string(),
+                Some(&m.name),
+            ));
+        }
+        for name in sites_of(m) {
+            now_undated.push(entry("site", &format!("/sites/{}", esc(&name)), &name, "course site".into(), Some(&m.name)));
+        }
+        for (url, cred, param) in labs_of(m) {
+            let href = match (&cred, &param) {
+                (Some(c), Some(p)) => format!("{}{}{}={}", url, if url.contains('?') { "&" } else { "?" }, p, c),
+                _ => url.clone(),
+            };
+            let key_html = match &cred {
+                Some(c) => {
+                    let safe = c.replace('\'', "").replace('"', "");
+                    format!(
+                        " <span class=chip>key {} <button class=copybtn onclick=\"navigator.clipboard.writeText('{}')\">copy</button></span>",
+                        esc(c), safe
+                    )
+                }
+                None => String::new(),
+            };
+            now_undated.push(entry("lab", &href, "Lab tool", format!("sidecar{}", key_html), Some(&m.name)));
+        }
     }
-    // Radar lives on the dashboard; the /radar page adds the per-field table.
+    past.sort_by(|a, b| a.0.cmp(&b.0));
+    future.sort_by(|a, b| a.0.cmp(&b.0));
+
+    body.push_str("<div class=feed id=feed>");
+    body.push_str("<div class=group-label>earlier</div>");
+    for (_, html) in &past {
+        body.push_str(html);
+    }
+    if past.is_empty() {
+        body.push_str("<div class=meta>nothing behind you yet</div>");
+    }
+    body.push_str("<div class=nowmark id=nowmark><span>NOW</span></div>");
+    if let Some((d, html)) = future.first() {
+        body.push_str(&html.replace("<div class=entry>", &format!("<div class=\"entry next\" data-due=\"{}\">", esc(d))));
+        for (_, html) in future.iter().skip(1) {
+            body.push_str(html);
+        }
+    }
+    for html in &now_undated {
+        body.push_str(html);
+    }
+    body.push_str("</div>");
+    body.push_str("<div class=scroll-hint>scroll up for past · down for upcoming</div>");
+    body.push_str("</section>");
+
+    body.push_str("<aside class=radarcol>");
+    body.push_str("<div class=sec-label>COMPETENCY</div>");
     if !cfg.competency_fields.is_empty() {
         let axes = field_aggregates(&st, &snap, &sid);
         let svg = radar_svg(
@@ -586,10 +669,18 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                 .map(|(_, label, sc, mx)| (label.clone(), if *mx > 0.0 { sc / mx } else { 0.0 }))
                 .collect::<Vec<_>>(),
         );
-        body.push_str(&format!("<h2><a href=/radar>Competency radar</a></h2>{svg}"));
+        body.push_str(&svg);
+        body.push_str("<p class=note><a href=/radar>field table &rarr;</a></p>");
     } else {
-        body.push_str("<p class=note><a href=/radar>Competency radar</a></p>");
+        body.push_str("<p class=note>No competency fields configured.</p>");
     }
+    body.push_str("</aside></div>");
+
+    // ---------- dashboard script: sky + constellation + feed anchor ----------
+    if let Some(pj) = &payload {
+        body.push_str(&format!("<script>window.CLM_C={};</script>", pj));
+    }
+    body.push_str(CONSTELLATION_JS);
     Html(page_shell("Dashboard", Some(&name), &body)).into_response()
 }
 
@@ -1398,18 +1489,23 @@ fn radar_svg(axes: &[(String, f64)]) -> String {
             mastery * 100.0
         ));
     }
-    let pts: String = axes
-        .iter()
-        .enumerate()
-        .map(|(i, (_, m))| {
-            let (x, y) = pt(i, r * m.clamp(0.02, 1.0));
-            format!("{:.1},{:.1} ", x, y)
-        })
-        .collect();
-    svg.push_str(&format!(r##"<polygon points="{pts}" fill="rgba(52,211,153,0.25)" stroke="#34d399" stroke-width="2"/>"##));
-    for (i, (_, m)) in axes.iter().enumerate() {
-        let (x, y) = pt(i, r * m.clamp(0.02, 1.0));
-        svg.push_str(&format!(r##"<circle cx="{x:.1}" cy="{y:.1}" r="3.5" fill="#34d399"/>"##));
+    if axes.iter().any(|(_, m)| *m > 0.015) {
+        let pts: String = axes
+            .iter()
+            .enumerate()
+            .map(|(i, (_, m))| {
+                let (x, y) = pt(i, r * m);
+                format!("{:.1},{:.1} ", x, y)
+            })
+            .collect();
+        svg.push_str(&format!(r##"<polygon points="{pts}" fill="rgba(52,211,153,0.25)" stroke="#34d399" stroke-width="2"/>"##));
+        for (i, (_, m)) in axes.iter().enumerate() {
+            if *m <= 0.015 {
+                continue;
+            }
+            let (x, y) = pt(i, r * m);
+            svg.push_str(&format!(r##"<circle cx="{x:.1}" cy="{y:.1}" r="3.5" fill="#34d399"/>"##));
+        }
     }
     svg.push_str("</svg>");
     svg
@@ -1952,6 +2048,133 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+const SHELL_CSS: &str = r###"
+body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0b1020;color:#c6d3e4;}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
+nav{display:flex;gap:16px;align-items:center;padding:12px 22px;border-bottom:1px solid #1c2740;}
+nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
+nav form{margin-left:auto}main{max-width:1160px;margin:22px auto;padding:0 22px;}
+a{color:#8fc4f0}h1{color:#f1f5f9}
+.badge{background:#182338;border:1px solid #24344f;border-radius:4px;padding:1px 7px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8ea6c4;margin-right:6px;}
+.chip{background:#141f33;border:1px solid #223048;border-radius:4px;padding:1px 7px;font-size:11.5px;color:#7f92ad;margin-right:6px;}
+.copybtn{background:#233250;border:1px solid #33466b;border-radius:4px;color:#cbd5e1;font-size:11px;padding:2px 7px;margin-left:4px;cursor:pointer;}
+.due{color:#f59e0b;font-size:12.5px}.bad{color:#f87171}.overdue{color:#f87171;font-size:12.5px}
+.score{color:#94a3b8;font-size:13px}
+.quiz-cta{border:1px solid #1c2740;border-left:2px solid #f5c563;background:#0e1626;padding:14px;margin:14px 0;}
+.attempt{margin:12px 0 6px;color:#e2e8f0}table.qdetail{border-collapse:collapse;margin:6px 0 14px}
+.qdetail th{text-align:left;color:#5f7599;font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:2px 10px}
+.qdetail td{padding:2px 10px;color:#94a3b8}
+.ok{color:#34d399}.wrong{color:#f87171}.pending{color:#f59e0b}
+fieldset{border:1px solid #1c2740;background:#0d1424;margin:12px 0;padding:12px 16px;}
+legend{color:#f1f5f9;font-weight:600}.max{color:#64748b;font-weight:400;font-size:13px}
+.opts label,.qtruefalse label{display:block;margin:4px 0}
+textarea{width:100%;background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;box-sizing:border-box;}
+.note{color:#64748b;font-size:13px}
+iframe.embed{width:100%;height:340px;border:1px solid #1c2740;background:#000;}
+form label{display:block;margin:10px 0}input{background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;width:260px;}
+button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:700;padding:7px 15px;cursor:pointer;letter-spacing:.04em;}
+/* dashboard: night sky + constellation */
+.sky{position:relative;overflow:hidden;border:1px solid #1b2740;min-height:430px;background:radial-gradient(120% 90% at 22% 8%,#17233c 0%,#0d1526 45%,#0b1020 100%);padding:22px 0 10px;}
+.stars,.shooters{position:absolute;inset:0;pointer-events:none;}
+.stars i{position:absolute;background:#dfe9ff;border-radius:50%;animation-name:tw;animation-iteration-count:infinite;animation-direction:alternate;animation-timing-function:ease-in-out;}
+@keyframes tw{from{opacity:.08}to{opacity:.85}}
+.shooters i{position:absolute;height:1px;background:linear-gradient(90deg,rgba(190,220,255,0),rgba(190,220,255,.85));animation:shoot linear forwards;}
+@keyframes shoot{0%{transform:translateX(-18vw) rotate(13deg);opacity:0}12%{opacity:.75}100%{transform:translateX(115vw) rotate(13deg);opacity:0}}
+.sky-head{position:relative;z-index:2;padding:0 26px}.kicker{text-transform:uppercase;letter-spacing:.24em;font-size:11px;color:#5f7599;}
+.sky h1{margin:2px 0 0;color:#eef4ff;font-weight:650}
+#constel{position:relative;z-index:2;padding:6px 14px 0}.csvg{width:100%;height:auto;display:block;}
+.edge{stroke:#3d5378;stroke-width:.22;stroke-dasharray:.8 .5;opacity:.9}.edge.lit{stroke:#7fa4d4;stroke-dasharray:none;stroke-width:.3;opacity:1}
+  .star{cursor:pointer}.spark{fill:#252f42}.star.part .spark{fill:#7f97b6}.star.lit .spark{fill:#fff}
+  .lbl{fill:#8ea6c4;font-size:2.1px;letter-spacing:.06em;text-anchor:middle}.star.lit .lbl{fill:#e6eefb}
+  .cpopup{position:fixed;z-index:9;background:#0e1728;border:1px solid #2c3f63;border-left:2px solid #f5c563;padding:8px 12px;max-width:280px;font-size:13px;line-height:1.5;color:#cfe0f5;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,.55);display:none}
+  .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
+  .entry.litlink{border-left-color:#8fc4f0;background:#12203a;box-shadow:inset 0 0 0 1px #2c3f63}
+  .empty-map{position:relative;z-index:2;color:#6c7f9c;padding:10px 26px 0}
+.dashgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start;margin-top:22px;}
+.sec-label{font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#5f7599;border-bottom:1px solid #1c2740;padding-bottom:6px;margin-bottom:10px;}
+.feed{max-height:360px;overflow-y:auto;scrollbar-color:#24314a #0e1526;scrollbar-width:thin;padding-right:6px;}
+.group-label{font-size:10px;letter-spacing:.22em;text-transform:uppercase;color:#46586f;margin:12px 0 4px;}
+.nowmark{display:flex;align-items:center;gap:10px;margin:14px 0 8px;color:#f5c563;font-size:11px;letter-spacing:.3em;}
+.nowmark:before,.nowmark:after{content:"";height:1px;flex:1}.nowmark:before{background:linear-gradient(90deg,rgba(245,197,99,.15),#f5c563)}.nowmark:after{background:linear-gradient(90deg,#f5c563,rgba(245,197,99,.15))}
+.entry{border:1px solid #1c2740;border-left:2px solid #24344f;background:#0e1626;padding:9px 12px;margin:6px 0;}
+.entry.next{border-left-color:#f5c563;background:#121a2d}.entry .item{color:#dbe7f7;font-weight:600;text-decoration:none;margin-right:8px;}
+.entry .item:hover{text-decoration:underline}.feed .meta{color:#687992;font-size:12.5px}
+.scroll-hint{color:#46586f;font-size:11px;margin-top:8px;letter-spacing:.08em}
+.radarcol{border:1px solid #1c2740;background:#0d1424;padding:14px 16px}.radarcol svg{width:100%;height:auto}
+@media (max-width:860px){.dashgrid{grid-template-columns:1fr}.feed{max-height:none}}
+@media (prefers-reduced-motion:reduce){.stars i,.shooters i{animation:none}}
+"###;
+
+const CONSTELLATION_JS: &str = r###"<script>
+(function(){
+  var stars=document.getElementById('stars');
+  if(stars){var f=[];for(var i=0;i<110;i++){var x=(Math.random()*100).toFixed(2),y=(Math.random()*100).toFixed(2),
+    s=(Math.random()*1.6+0.6).toFixed(2),d=(Math.random()*4+2).toFixed(2),de=(Math.random()*5).toFixed(2),o=(Math.random()*0.5+0.2).toFixed(2);
+    f.push('<i style="left:'+x+'%;top:'+y+'%;width:'+s+'px;height:'+s+'px;opacity:'+o+';animation-duration:'+d+'s;animation-delay:-'+de+'s"></i>');}
+    stars.innerHTML=f.join('');}
+  var wrap=document.getElementById('shooters');
+  function shoot(){if(!wrap)return;
+    var el=document.createElement('i');
+    el.style.top=(6+Math.random()*38).toFixed(1)+'%';
+    var dur=1300+Math.random()*700;
+    el.style.width=(120+Math.random()*140).toFixed(0)+'px';
+    el.style.animationDuration=dur+'ms';
+    wrap.appendChild(el);
+    setTimeout(function(){el.remove();},dur+300);
+    setTimeout(shoot,11000+Math.random()*16000);}
+  setTimeout(shoot,4000+Math.random()*6000);
+  var feed=document.getElementById('feed'),nm=document.getElementById('nowmark');
+  if(feed&&nm)feed.scrollTop=Math.max(0,nm.offsetTop-6);
+  var C=window.CLM_C,host=document.getElementById('constel');
+  if(!C||!C.concepts.length){return;}
+  var W=100,H=44,P=15,byId={};C.concepts.forEach(function(c){byId[c.id]=c;});
+  var depth={},vis={};
+  function dep(id){if(id in depth)return depth[id];if(vis[id])return 0;vis[id]=1;
+    var ins=C.links.filter(function(l){return l[1]===id;});
+    var d=ins.length?Math.max.apply(null,ins.map(function(l){return dep(l[0]);}))+1:0;
+    vis[id]=0;depth[id]=d;return d;}
+  C.concepts.forEach(function(c){dep(c.id);});
+  var maxD=0;C.concepts.forEach(function(c){maxD=Math.max(maxD,depth[c.id]);});
+  function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return ((h>>>0)%1000)/1000;}
+  var layers={};C.concepts.forEach(function(c){(layers[depth[c.id]]=layers[depth[c.id]]||[]).push(c);});
+  Object.keys(layers).forEach(function(d){var arr=layers[d],k=arr.length;
+    arr.forEach(function(c,i){
+      if(c.x!=null&&c.y!=null){c._x=c.x*(W-2*P)+P;c._y=c.y*(H-2*P)+P;return;}
+      var x=maxD===0?W/2:P+(parseInt(d,10)/maxD)*(W-2*P);
+      var y=P+(i+0.5)*(H-2*P)/k+(hash(c.id)-0.5)*6;
+      c._x=x+(hash(c.id+'x')-0.5)*4;c._y=Math.max(5,Math.min(H-7,y));});});
+  var s='';
+  C.links.forEach(function(l){var a=byId[l[0]],b=byId[l[1]];if(!a||!b)return;
+    var lit=(a.progress>=0.6&&b.progress>=0.25)?' lit':'';
+    s+='<line class="edge'+lit+'" x1="'+a._x+'" y1="'+a._y+'" x2="'+b._x+'" y2="'+b._y+'"></line>';});
+  C.concepts.forEach(function(c){var p=c.progress,R=2.6+p*2.4,h=R*0.34,cls=p>=0.6?'star lit':(p>0?'star part':'star dim');
+    var open=c.href?('onclick="location.href=\''+c.href+'\'"'):'';
+    var x=c._x,y=c._y;
+    var d='M '+x+' '+(y-R).toFixed(2)+' L '+(x+h).toFixed(2)+' '+(y-h).toFixed(2)+' L '+(x+R).toFixed(2)+' '+y+' L '+(x+h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+x+' '+(y+R).toFixed(2)+' L '+(x-h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+(x-R).toFixed(2)+' '+y+' L '+(x-h).toFixed(2)+' '+(y-h).toFixed(2)+' Z';
+    s+='<g class="'+cls+'" data-cid="'+c.id+'" '+open+'><path class="spark" d="'+d+'"></path>'
+      +'<text x="'+x+'" y="'+(y+R+3).toFixed(2)+'" class="lbl">'+c.label+'</text>'+'</g>';});
+  host.innerHTML='<svg class="csvg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet">'+s+'</svg>';
+  var pop=document.createElement('div');pop.className='cpopup';document.body.appendChild(pop);
+  var gs=host.querySelectorAll('g.star');
+  for(var gi=0;gi<gs.length;gi++){(function(g){var c=byId[g.getAttribute('data-cid')];if(!c)return;
+    g.addEventListener('mouseenter',function(){
+      var b=g.getBoundingClientRect();
+      pop.innerHTML='<strong>'+c.label+'</strong><br>'+(c.blurb||'')+'<br><span class=ppmeta>'+Math.round(c.progress*100)+'% lit</span>';
+      pop.style.display='block';
+      var left=Math.max(8,Math.min(b.left,window.innerWidth-300));
+      var pr=document.getElementById('constel').getBoundingClientRect();
+      var top=b.bottom+10;if(top+pop.offsetHeight>pr.bottom)top=b.top-pop.offsetHeight-8;
+      pop.style.left=left+'px';pop.style.top=top+'px';
+      var its={};(c.items||[]).forEach(function(i){its[i]=1;});
+      var es=document.querySelectorAll('.entry[data-item]');
+      for(var ei=0;ei<es.length;ei++){if(its[es[ei].getAttribute('data-item')])es[ei].classList.add('litlink');}
+    });
+    g.addEventListener('mouseleave',function(){pop.style.display='none';
+      var es=document.querySelectorAll('.entry.litlink');for(var ei=0;ei<es.length;ei++)es[ei].classList.remove('litlink');});
+  })(gs[gi]);}
+})();
+</script>"###;
+
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let nav = match student {
         Some(name) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
@@ -1965,35 +2188,10 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
         None => "<nav><span class=course>Constellation</span></nav>".to_string(),
     };
     format!(
-        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><style>\
-           body{{margin:0;font:15px/1.6 system-ui,sans-serif;background:#0b1020;color:#cbd5e1}}\
-           nav{{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid #1e293b}}\
-           nav .course{{color:#34d399;font-weight:600}}nav form{{margin-left:auto}}\
-           main{{max-width:760px;margin:24px auto;padding:0 20px}}\
-           a{{color:#7dd3fc}}h1{{color:#f1f5f9}}\
-           .syllabus>li{{margin-bottom:18px}}.modname{{font-weight:600;color:#f1f5f9}}\
-           .badge{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;margin-right:6px}}\
-           .chip{{background:#1e293b;border-radius:6px;padding:2px 8px;font-size:12px;color:#94a3b8;margin-right:6px}}\
-           .copybtn{{background:#334155;border:0;border-radius:5px;color:#cbd5e1;font-size:11px;padding:2px 6px;margin-left:4px;cursor:pointer}}\
-           .due{{color:#f59e0b;font-size:13px}}.bad{{color:#f87171}}\
-           .overdue{{color:#f87171;font-size:13px}}.ok{{color:#34d399;font-size:13px}}\
-           .score{{color:#94a3b8;font-size:13px}}\
-           .quiz-cta{{border:1px solid #1e293b;border-radius:10px;padding:14px;margin:14px 0}}\
-           .attempt{{margin:12px 0 6px;color:#e2e8f0}}\
-           table.qdetail{{border-collapse:collapse;margin:6px 0 14px}}\
-           .qdetail th{{text-align:left;color:#64748b;font-size:12px;padding:2px 10px}}\
-           .qdetail td{{padding:2px 10px;color:#94a3b8}}\
-           .ok{{color:#34d399}}.wrong{{color:#f87171}}.pending{{color:#f59e0b}}\
-           fieldset{{border:1px solid #1e293b;border-radius:10px;margin:12px 0;padding:12px 16px}}\
-           legend{{color:#f1f5f9;font-weight:600}}.max{{color:#64748b;font-weight:400;font-size:13px}}\
-           .opts label,.qtruefalse label{{display:block;margin:4px 0}}\
-           textarea{{width:100%;background:#1e293b;border:1px solid #334155;border-radius:8px;color:#e2e8f0;padding:8px;box-sizing:border-box}}\
-           .note{{color:#64748b;font-size:13px}}\
-           iframe.embed{{width:100%;height:340px;border:1px solid #1e293b;border-radius:10px;background:#000}}\
-           form label{{display:block;margin:10px 0}}input{{background:#1e293b;border:1px solid #334155;border-radius:8px;color:#e2e8f0;padding:8px;width:260px}}\
-           button{{background:#34d399;border:0;border-radius:8px;color:#06281c;font-weight:600;padding:8px 16px;cursor:pointer}}\
-         </style></head><body>{nav}<main>{body}</main></body></html>",
-        esc(title)
+        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{}</style></head><body>{}<main>{}</main></body></html>",
+        esc(title),
+        SHELL_CSS,
+        nav,
+        body
     )
 }

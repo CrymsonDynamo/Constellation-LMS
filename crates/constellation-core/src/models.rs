@@ -53,6 +53,34 @@ pub struct Student {
     pub pin: Option<String>,
 }
 
+/// config/concepts.json — the learning constellation the agent draws:
+/// concepts (stars) + prerequisite links (lines). `items` tie a concept to
+/// quiz/assignment ids so student progress lights the star.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Concept {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub blurb: Option<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
+/// Prerequisite edge: from -> to ("learn from before to").
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConceptLink(pub String, pub String);
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ConceptsFile {
+    pub concepts: Vec<Concept>,
+    #[serde(default)]
+    pub links: Vec<ConceptLink>,
+}
+
 /// A grade written by an agent/backend (e.g. a notebook watcher script) into the
 /// course's grades/ directory. Hot-ingested: id is the dedupe key.
 #[derive(Debug, Clone, Deserialize)]

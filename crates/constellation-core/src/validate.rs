@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::loader::{rel, Directive, Item, LoadOutcome};
-use crate::models::{Assignment, QuestionKind, Quiz};
+use crate::models::{Assignment, ConceptLink, QuestionKind, Quiz};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Severity {
@@ -30,6 +30,7 @@ pub struct Summary {
     pub students: usize,
     pub drop_grades: usize,
     pub sites: usize,
+    pub concepts: usize,
 }
 
 pub struct ValidationReport {
@@ -122,6 +123,43 @@ pub fn validate(outcome: &LoadOutcome, root: &Path) -> ValidationReport {
     let mut assignment_ids: HashSet<String> = HashSet::new();
     let mut orders: HashSet<u32> = HashSet::new();
 
+    if let Some(cf) = &outcome.concepts {
+        let mut ids: Vec<&str> = Vec::new();
+        let known_items: Vec<String> = outcome
+            .modules
+            .iter()
+            .flat_map(|m| {
+                m.items.iter().filter_map(|i| match i {
+                    Item::Quiz { parsed, .. } => Some(parsed.id.clone()),
+                    Item::Assignment { parsed, .. } => Some(parsed.id.clone()),
+                    Item::Page(_) => None,
+                })
+            })
+            .collect();
+        for c in &cf.concepts {
+            summary.concepts += 1;
+            if ids.contains(&c.id.as_str()) {
+                push(&mut problems, "config/concepts.json".into(), Severity::Error, format!("duplicate concept id '{}'", c.id));
+            }
+            ids.push(&c.id);
+            for it in &c.items {
+                if !known_items.contains(it) {
+                    push(&mut problems, "config/concepts.json".into(), Severity::Warning, format!(
+                        "concept '{}': item '{it}' is not a quiz/assignment id in this course", c.id
+                    ));
+                }
+            }
+        }
+        for ConceptLink(a, b) in &cf.links {
+            for end in [a, b] {
+                if !ids.contains(&end.as_str()) {
+                    push(&mut problems, "config/concepts.json".into(), Severity::Error, format!(
+                        "link endpoint '{end}' is not a concept id"
+                    ));
+                }
+            }
+        }
+    }
     for g in &outcome.drop_grades {
         summary.drop_grades += 1;
         if g.id.trim().is_empty() {

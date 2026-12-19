@@ -111,6 +111,24 @@ reload; feeds the radar, `/radar` table and `GET /api/v1/grades → drop_grades`
 From a notebook cell or sidecar watcher: `from clm_grade import drop_grade, watch`
 (`tools/clm_grade.py`; set `CLM_GRADES_DIR` when in another container).
 
+## Learning constellation (`config/concepts.json`)
+
+```json
+{"concepts": [
+  {"id": "newton", "label": "Newton's Laws",
+   "blurb": "Force, mass, acceleration: F = ma.",
+   "items": ["quiz-forces-1"], "x": 50, "y": 40}
+],
+"links": [["units", "newton"], ["newton", "work"]]}
+```
+
+Each concept is a star; `links` are prerequisite edges (`from → to`, "this is
+needed to then learn that"). `items` lists quiz/assignment ids covering the
+concept — the student's actual scores decide whether the star is lit (white =
+mastered, dark = not yet). `x`/`y` optional (viewBox units); omit and the
+server lays the map out. Hovering a star shows its blurb + % lit and
+highlights the matching coursework rows; clicking opens the first covered item.
+
 ## Agent API (Bearer token = CONSTELLATION_AGENT_TOKEN env var)
 
 ```

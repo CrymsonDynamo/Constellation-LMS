@@ -72,7 +72,8 @@ fn main() {
                             "labs": s.labs,
                             "students": s.students,
                             "grade_files": s.drop_grades,
-                            "sites": s.sites
+                            "sites": s.sites,
+                            "concepts": s.concepts
                         },
                         "problems": problems
                     }))
@@ -85,8 +86,8 @@ fn main() {
                 }
                 let s = &report.summary;
                 println!(
-                    "{} modules · {} pages · {} quizzes ({} questions) · {} assignments · {} embeds · {} students · {} grade files · {} sites",
-                    s.modules, s.pages, s.quizzes, s.questions, s.assignments, s.embeds, s.students, s.drop_grades, s.sites
+                    "{} modules · {} pages · {} quizzes ({} questions) · {} assignments · {} embeds · {} students · {} grade files · {} sites · {} concepts",
+                    s.modules, s.pages, s.quizzes, s.questions, s.assignments, s.embeds, s.students, s.drop_grades, s.sites, s.concepts
                 );
                 println!("{} errors, {} warnings", report.error_count(), report.warning_count());
             }
@@ -163,8 +164,8 @@ fn main() {
             let report = validate(&outcome, &root);
             let s = &report.summary;
             println!(
-                "{} modules · {} pages · {} quizzes ({} questions) · {} assignments · {} embeds · {} students · {} grade files · {} sites",
-                s.modules, s.pages, s.quizzes, s.questions, s.assignments, s.embeds, s.students, s.drop_grades, s.sites
+                "{} modules · {} pages · {} quizzes ({} questions) · {} assignments · {} embeds · {} students · {} grade files · {} sites · {} concepts",
+                s.modules, s.pages, s.quizzes, s.questions, s.assignments, s.embeds, s.students, s.drop_grades, s.sites, s.concepts
             );
             if let Some(cfg) = &outcome.config {
                 println!(

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::models::{Assignment, CourseConfig, Quiz, DropGrade, Student};
+use crate::models::{Assignment, ConceptsFile, CourseConfig, Quiz, DropGrade, Student};
 use crate::validate::{Problem, Severity};
 
 #[derive(Debug)]
@@ -42,6 +42,7 @@ pub struct ModuleDir {
 #[derive(Debug, Default)]
 pub struct LoadOutcome {
     pub config: Option<CourseConfig>,
+    pub concepts: Option<ConceptsFile>,
     pub students: Vec<Student>,
     pub drop_grades: Vec<DropGrade>,
     pub config_problems: Vec<Problem>,
@@ -111,6 +112,24 @@ pub fn load_course(root: &Path) -> LoadOutcome {
             severity: Severity::Warning,
             message: "missing config/students.yaml (no students enrolled)".into(),
         });
+    }
+
+    // config/concepts.json — optional learning constellation authored by the agent.
+    let concepts_path = root.join("config/concepts.json");
+    if concepts_path.is_file() {
+        match fs::read_to_string(&concepts_path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<ConceptsFile>(&t).map_err(|e| e.to_string()))
+        {
+            Ok(c) => out.concepts = Some(c),
+            Err(e) => out.config_problems.push(Problem {
+                file: "config/concepts.json".into(),
+                severity: Severity::Error,
+                message: format!(
+                    "concepts.json must be an object with 'concepts' (id,label,blurb?,items?,x?,y?) and optional 'links' ([from,to] pairs): {e}"
+                ),
+            }),
+        }
     }
 
     // grades/*.json — grade drop files written by agents/backends (e.g. notebook watchers).
