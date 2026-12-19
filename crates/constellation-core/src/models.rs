@@ -129,6 +129,9 @@ pub struct Question {
     pub review: Option<String>,
     #[serde(default)]
     pub fields: Option<Vec<String>>,
+    /// Optional explanation shown in attempt review (paired with reveal_answers).
+    #[serde(default)]
+    pub explain: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -195,6 +195,8 @@ fn main() -> anyhow::Result<()> {
         .route("/sites/{name}/{*rest}", get(site_host))
         .route("/bridge/{dir}/{*rest}", get(bridge_asset))
         .route("/api/bridge/{dir}", post(api_bridge))
+        .route("/switch/{id}", get(switch_learner))
+        .route("/agent", get(agent_reference))
         .route("/m/{dir}/quiz/{stem}/spec", get(quiz_spec))
         .route("/me/progress", get(me_progress))
         .route("/m/{dir}/assignment/{stem}/spec", get(assignment_spec))
@@ -300,7 +302,14 @@ fn verify_password(pw: &str, stored: &str) -> bool {
 
 fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
     if AUTH_OPEN.load(Ordering::Relaxed) {
-        // Login off: the whole container is one implicit class identity.
+        // Login off: default class identity, unless the agent declared a learner
+        // via GET /switch/{learner} (open-mode learner selection, no credentials).
+        if let Some(c) = jar.get("learner") {
+            let id = c.value().to_string();
+            if valid_learner_id(&id) {
+                return Some((id.clone(), id));
+            }
+        }
         return Some(("guest".to_string(), "Class".to_string()));
     }
     let token = jar.get("sid")?.value().to_string();
@@ -311,6 +320,43 @@ fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1).unwrap_or_default())),
     )
     .ok()
+}
+
+fn valid_learner_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+async fn switch_learner(State(st): State<AppState>, _jar: CookieJar, AxPath(id): AxPath<String>) -> Response {
+    if !AUTH_OPEN.load(Ordering::Relaxed) {
+        return (axum::http::StatusCode::FORBIDDEN, "this course requires access codes; use POST /login").into_response();
+    }
+    if !valid_learner_id(&id) {
+        return (axum::http::StatusCode::BAD_REQUEST, "invalid learner id").into_response();
+    }
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    if !snap.outcome.students.is_empty() && !snap.outcome.students.iter().any(|s| s.id == id) {
+        return (axum::http::StatusCode::NOT_FOUND, "unknown learner").into_response();
+    }
+    let jar = CookieJar::new().add(
+        Cookie::build(("learner", id)).path("/").http_only(true).same_site(SameSite::Lax).build(),
+    );
+    (jar, Redirect::to("/")).into_response()
+}
+
+async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let learner = student_of(&st, &jar).map(|(id, _)| id).unwrap_or_else(|| "—".into());
+    let open = AUTH_OPEN.load(Ordering::Relaxed);
+    let body = format!(
+        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div>",
+        esc(&learner),
+        if open { "OPEN MODE" } else { "CREDENTIALED" },
+        if open { "This course is open mode: " } else { "This course requires access codes. " }
+    );
+    Html(page_shell("Agent reference", None, &body)).into_response()
 }
 
 async fn login_page() -> Response {
@@ -1186,6 +1232,15 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                 let qdef = quiz.questions.get(qi as usize);
                 let (kind, options) = match &qdef { Some(q) => (q.kind.clone(), q.options.clone()), None => (QuestionKind::Text, Vec::new()) };
                 let yours_val: Option<JValue> = ans_json.as_deref().and_then(|j| serde_json::from_str(j).ok());
+                let why = if show_answers {
+                    qdef
+                        .as_ref()
+                        .and_then(|q| q.explain.clone())
+                        .map(|e| format!("<div class=why>{}</div>", esc(&e)))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let ans_cols = if show_answers {
                     format!("<td class=ans>{}</td><td class=ans>{}</td>",
                         answer_display(&kind, yours_val.as_ref(), &options),
@@ -1198,7 +1253,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     let word = if s >= max - 1e-9 { "<span class=ok>correct</span>" } else { "<span class=wrong>incorrect</span>" };
                     format!("{} <span class=scnum>{:.1}/{:.1}</span>", word, s, max)
                 };
-                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}</td>{}<td class=sc>{}</td></tr>", qi + 1, label, ans_cols, res));
+                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}{}</td>{}<td class=sc>{}</td></tr>", qi + 1, label, why, ans_cols, res));
             }
             attempts_html.push_str("</table></details>");
         }
@@ -2526,6 +2581,11 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qdetail th{white-space:nowrap}
 .qdetail td.ans em{color:var(--tx)}
 .qdetail .noneed{color:#3d4c63}
+.why{color:var(--dim);font-size:12.5px;margin-top:5px;border-left:2px solid #3a4f70;padding-left:8px}
+.agentcols{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:14px}
+.agentcols ul{margin:6px 0 16px;padding-left:18px;line-height:1.7;font-size:14px}
+.agentcols code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13px ui-monospace,monospace;color:#ffd9a0}
+@media (max-width:860px){.agentcols{grid-template-columns:1fr}}
 .overdue{color:#e5636a;font-size:12px}
 .gate{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:16px 18px;margin-top:10px}
 .gate .btnprimary{display:inline-block;margin-bottom:8px}

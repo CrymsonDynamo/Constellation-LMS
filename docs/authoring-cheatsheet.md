@@ -51,6 +51,8 @@ Bare `::name arg` is canonical. Full `::name{arg, key=val}` only when overriding
 `mcq|tf|num` auto-graded; `text` → agent review queue. `attempts` inherits course.yaml.
 Question ids auto-assigned (`q1`…). `fields` inherit the page's when omitted.
 
+Per-question `explain` (string): shown in attempt review under the question, gated by `reveal_answers` — the honest "why it was wrong" channel.
+
 Quiz behavior knobs (top-level, all optional):
 
 ```json
@@ -100,6 +102,9 @@ constellation.review(payload)                 // push payload to agent review qu
 Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
+
+- `GET /switch/{learner_id}` — open-mode learner selection for agents (no credentials); credentialed courses reply 403.
+- `GET /agent` — in-container reference page listing every endpoint above plus the bridge write API.
 
 ## Machine-readable views (for agents)
 

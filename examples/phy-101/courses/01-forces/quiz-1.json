@@ -13,7 +13,8 @@
       "max": 1,
       "fields": [
         "dynamics"
-      ]
+      ],
+      "explain": "F = ma is the second law: acceleration follows the NET force on one body."
     },
     {
       "kind": "tf",
@@ -22,7 +23,8 @@
       "max": 1,
       "fields": [
         "dynamics"
-      ]
+      ],
+      "explain": "Action/reaction pairs act on different bodies \u2014 that is what separates the third law from balanced forces on one body."
     },
     {
       "kind": "mcq",
@@ -37,7 +39,8 @@
       "max": 1,
       "fields": [
         "dynamics"
-      ]
+      ],
+      "explain": "a = F/m = 6 N / 2 kg = 3 m/s\u00b2 on a frictionless table."
     }
   ],
   "time_limit_min": 12,
