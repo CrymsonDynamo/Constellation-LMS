@@ -75,7 +75,19 @@
             "type": "string",
             "description": "Explanation shown to the learner in attempt review (respects reveal_answers)"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": ["kind"],
+              "properties": {
+                "kind": { "enum": ["mcq", "multiple_choice", "tf", "true_false", "num", "numeric"] }
+              }
+            },
+            "then": { "required": ["answer"] },
+            "description": "v0.2.37: auto-graded kinds must carry an answer; only text questions may omit it"
+          }
+        ]
       }
     },
     "time_limit_min": {

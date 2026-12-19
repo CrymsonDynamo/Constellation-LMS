@@ -1,6 +1,6 @@
 [package]
 name = "constellation-server"
-version = "0.2.22"
+version = "0.2.37"
 edition = "2021"
 
 [[bin]]
@@ -21,3 +21,7 @@ anyhow = "1"
 serde_json.workspace = true
 serde_yaml.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -1,6 +1,6 @@
 [package]
 name = "constellation-cli"
-version = "0.2.22"
+version = "0.2.37"
 edition = "2021"
 
 [[bin]]

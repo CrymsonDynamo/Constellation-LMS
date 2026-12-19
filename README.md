@@ -14,9 +14,9 @@ Constellation (Constellation LMS) is the primary project of the Constellation LM
 
 ✅ **M0–M5 shipped — full baseline.** Cargo workspace, JSON Schemas, the `constellation`
 CLI (`validate` / `new` / `status`), and `constellation-server`: student sign-in,
-status-hub dashboard (quizzes with scores, assignments with due/overdue + submission
+single-local-learner model (no sign-in), status-hub dashboard (quizzes with scores, assignments with due/overdue + submission
 state, lab links, interactive completions, competency radar — coursework itself is
-reached through the module link), pages with `::include` and sandboxed `::embed`
+reached through the module link), live file-validation report at `GET /api/v1/validation`, pages with `::include` and sandboxed `::embed`
 (anything HTML/JS) + bridge API, quiz engine (auto-grading, attempt limits, review
 queue), deadline-aware grading with configurable late policy, upload/answer
 submissions enforced against agent-declared limits, inline-SVG competency radar, and a
@@ -28,7 +28,7 @@ Quickstart:
 ```bash
 cargo test                                                   # core validation tests
 cargo run -p constellation-cli -- validate --root examples/phy-101
-cargo run -p constellation-server -- --root examples/phy-101 # http://127.0.0.1:3000 (alice / demo123)
+cargo run -p constellation-server -- --root examples/phy-101 # http://127.0.0.1:3000 — no login (single local learner); agent API via CONSTELLATION_AGENT_TOKEN
 docker compose -f deploy/docker-compose.yml up --build       # validate inside the container
 ```
 
