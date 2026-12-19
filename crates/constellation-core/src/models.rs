@@ -139,6 +139,10 @@ pub struct Quiz {
     pub id: String,
     #[serde(default)]
     pub attempts: Option<u32>,
+    /// v0.2.38 retake policy: strict (default — attempts:N means N) |
+    /// agent (agent grants via Bearer POST /retake) | open (learner button).
+    #[serde(default)]
+    pub retakes: Option<String>,
     #[serde(default)]
     pub questions: Vec<Question>,
     /// Seconds allowed per attempt; server stamps the deadline, client counts down.
@@ -170,6 +174,9 @@ pub struct Assignment {
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// v0.2.38 handout: markdown prose rendered as the assignment page body.
+    #[serde(default)]
+    pub body: Option<String>,
     #[serde(default)]
     pub due: Option<String>,
     #[serde(default)]

@@ -33,6 +33,7 @@ fn scratch(name: &str) -> PathBuf {
     fs::write(
         root.join("courses/lab1/assignment-answer.json"),
         json!({"id": "answer-lab", "title": "Typed answer lab", "review": "agent",
+               "body": "## Titration handout\n\nRecord **three** runs and the endpoint color.",
                "submission": {"mode": "answer"}})
             .to_string(),
     )
@@ -44,6 +45,19 @@ fn scratch(name: &str) -> PathBuf {
             .to_string(),
     )
     .unwrap();
+    // v0.2.38 retake-policy fixtures: one quiz per policy.
+    let q = |id: &str, extra: JValue| {
+        let mut j = json!({"id": id,
+                           "questions": [{"kind": "mcq", "q": "2+2?", "options": ["3", "4"], "answer": 1}]});
+        for (k, v) in extra.as_object().unwrap() {
+            j[k] = v.clone();
+        }
+        fs::write(root.join(format!("courses/lab1/quiz-{id}.json")), j.to_string()).unwrap();
+    };
+    q("strict", json!({"attempts": 1}));
+    q("agent", json!({"attempts": 1, "retakes": "agent"}));
+    q("open", json!({"attempts": 1, "retakes": "open"}));
+    q("never", json!({"attempts": 1, "reveal_answers": "never"}));
     root
 }
 
@@ -219,4 +233,134 @@ async fn validation_route_reports_live_problems() {
     let req = Request::builder().uri("/api/v1/validation").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+// ---------- v0.2.38: retakes policy, handout body, spec consistency ----------
+
+async fn post_form(app: &axum::Router, uri: &str, body: &'static str) -> Response {
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn get_json(app: &axum::Router, uri: &str) -> JValue {
+    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
+    body_json(resp).await
+}
+
+#[tokio::test]
+async fn retakes_strict_is_the_default() {
+    let app = build_router(build_state(scratch("retakes_strict")).unwrap());
+
+    // One attempt allowed.
+    let resp = post_form(&app, "/m/lab1/quiz/quiz-strict", "q0=1").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    // A learner-side retake POST is refused with a field-named JSON error.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/m/lab1/quiz/quiz-strict/retake")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "strict default blocks retakes");
+    assert_eq!(body_json(resp).await["field"], json!("retakes"));
+
+    // Second attempt submit is refused too — attempts:1 means 1.
+    let resp = post_form(&app, "/m/lab1/quiz/quiz-strict", "q0=0").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-strict/spec").await;
+    assert_eq!(spec["attempts_used"], json!(1), "no second attempt recorded");
+    assert_eq!(spec["retake_policy"], json!("strict"));
+    assert_eq!(spec["attempts_left"], json!(0));
+}
+
+#[tokio::test]
+async fn retakes_agent_needs_token_and_grants() {
+    let app = build_router(build_state(scratch("retakes_agent")).unwrap());
+
+    post_form(&app, "/m/lab1/quiz/quiz-agent", "q0=1").await;
+
+    // Without the agent token: 401.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/m/lab1/quiz/quiz-agent/retake")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "agent mode demands the token");
+
+    // With it: grant recorded and the learner may sit again (exam-lock lever).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/m/lab1/quiz/quiz-agent/retake")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let grant = body_json(resp).await;
+    assert_eq!(grant["ok"], json!(true));
+    assert_eq!(grant["retakes_granted"], json!(1));
+
+    let resp = post_form(&app, "/m/lab1/quiz/quiz-agent", "q0=0").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-agent/spec").await;
+    assert_eq!(spec["attempts_used"], json!(2), "granted retake allowed a second attempt");
+    assert_eq!(spec["retake_credit"], json!(1));
+    assert_eq!(spec["attempts_left"], json!(0));
+}
+
+#[tokio::test]
+async fn retakes_open_keeps_legacy_behavior() {
+    let app = build_router(build_state(scratch("retakes_open")).unwrap());
+    post_form(&app, "/m/lab1/quiz/quiz-open", "q0=1").await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/m/lab1/quiz/quiz-open/retake")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "open mode grants without a token");
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-open/spec").await;
+    assert_eq!(spec["retake_policy"], json!("open"));
+    assert_eq!(spec["attempts_left"], json!(1));
+}
+
+#[tokio::test]
+async fn handout_body_renders_and_shows_in_spec() {
+    let root = scratch("handout_body");
+    let app = build_router(build_state(root).unwrap());
+
+    let req = Request::builder()
+        .uri("/m/lab1/assignment/assignment-answer")
+        .header("accept", "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(BodyExt::collect(resp.into_body()).await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Titration handout"), "handout prose rendered");
+    assert!(html.contains("<code>answer</code>"), "answer endpoint note present");
+
+    let spec = get_json(&app, "/m/lab1/assignment/assignment-answer/spec").await;
+    assert!(spec["body"].as_str().unwrap().contains("three"));
+}
+
+#[tokio::test]
+async fn spec_history_present_even_when_answers_never_revealed() {
+    let app = build_router(build_state(scratch("spec_history")).unwrap());
+    post_form(&app, "/m/lab1/quiz/quiz-never", "q0=1").await;
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-never/spec").await;
+    let history = spec["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1, "attempt history survives reveal_answers:never");
+    assert!(history[0].get("flagged_over_time").is_some());
+    assert!(history[0].get("duration_seconds").is_some());
+    assert_eq!(history[0]["score"], json!(1.0));
 }

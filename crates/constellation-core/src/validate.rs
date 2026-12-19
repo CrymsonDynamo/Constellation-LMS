@@ -387,6 +387,15 @@ fn validate_quiz(
     if quiz.attempts == Some(0) {
         push(problems, name.clone(), Severity::Error, "attempts must be >= 1".into());
     }
+    match quiz.retakes.as_deref() {
+        None | Some("strict") | Some("agent") | Some("open") => {}
+        Some(other) => push(
+            problems,
+            name.clone(),
+            Severity::Error,
+            format!("retakes must be 'strict', 'agent', or 'open', got '{other}'"),
+        ),
+    }
 
     let mut qids: HashSet<String> = HashSet::new();
     for (i, q) in quiz.questions.iter().enumerate() {

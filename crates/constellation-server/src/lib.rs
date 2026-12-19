@@ -334,6 +334,17 @@ fn retake_credit(db: &rusqlite::Connection, quiz_id: &str, sid: &str) -> u32 {
     .unwrap_or(0)
 }
 
+/// v0.2.38 attempt-exhaustion policy. strict (default): attempts:N means N,
+/// full stop. agent: no learner-side button; the reviewing agent grants
+/// retakes via Bearer POST …/retake. open: legacy learner button (max 3 extras).
+fn retake_policy(quiz: &Quiz) -> &'static str {
+    match quiz.retakes.as_deref() {
+        Some("open") => "open",
+        Some("agent") => "agent",
+        _ => "strict",
+    }
+}
+
 fn student_of(_st: &AppState, _jar: &CookieJar) -> Option<(String, String)> {
     // Single local learner model: the container IS the student's machine.
     // No login, no sessions, no cookies — every page acts for one learner.
@@ -1231,7 +1242,7 @@ async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
             "auto_graded": !matches!(q.kind, QuestionKind::Text),
         }))
         .collect();
-    let (attempts, used) = {
+    let (attempts, used, credit) = {
         let db = st.0.db.lock().unwrap();
         let used: u32 = db
             .query_row("SELECT COUNT(*) FROM quiz_attempts WHERE quiz_id=?1 AND student_id=?2", rusqlite::params![quiz.id, sid], |r| r.get(0))
@@ -1253,7 +1264,7 @@ async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
             })
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default();
-        (attempts, used)
+        (attempts, used, retake_credit(&db, &quiz.id, &sid))
     };
     let body = serde_json::json!({
         "quiz": quiz.id,
@@ -1262,7 +1273,9 @@ async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
         "time_limit_min": quiz.time_limit_min,
         "attempts_allowed": limit,
         "attempts_used": used,
-        "attempts_left": if limit > 0 { (limit as i64 - used as i64).max(0) } else { -1 },
+        "retake_policy": retake_policy(&quiz),
+        "retake_credit": credit,
+        "attempts_left": if limit > 0 { (limit as i64 + credit as i64 - used as i64).max(0) } else { -1 },
         "reveal_answers": show_answers,
         "questions": questions,
         "history": attempts,
@@ -1304,6 +1317,7 @@ async fn assignment_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir
     let body = serde_json::json!({
         "assignment": a.id,
         "title": a.title.clone().unwrap_or_else(|| humanize_slug(&a.id)),
+        "body": a.body.clone(),
         "module": dir,
         "mode": mode,
         "review": a.review.clone().unwrap_or_else(|| "none".into()),
@@ -1468,12 +1482,24 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
     // Attempt form.
     let mut form = String::new();
     if blocked {
-        form.push_str(&format!(
+        // v0.2.38: learner-side retake button exists only under retakes:open;
+        // strict says no, agent defers to the reviewing agent.
+        form.push_str(&match retake_policy(&quiz) {
+            "open" => format!(
             "<div class=retakebar><form method=post action=\"/m/{}/quiz/{}/retake\"><button type=submit class=btnprimary>Retake — new attempt</button></form>\
              <p class=limitnote>Attempt limit reached ({}). Your results stand; a retake adds one new attempt (max 3 per quiz).</p></div>",
             esc(&dir), esc(&stem),
             limit.unwrap_or(0)
-        ));
+            ),
+            "agent" => format!(
+                "<p class=limitnote>Attempt limit reached ({}). Your results stand — a retake must be granted by the reviewing agent.</p>",
+                limit.unwrap_or(0)
+            ),
+            _ => format!(
+                "<p class=limitnote>Attempt limit reached ({}). Your results stand — this quiz is retakes: strict.</p>",
+                limit.unwrap_or(0)
+            ),
+        });
     } else {
         let chips: String = (0..quiz.questions.len())
             .map(|k| format!("<button type=button class=qchip data-i={k}>Q{}</button>", k + 1))
@@ -1576,25 +1602,73 @@ upd();}})();</script>",
     Html(page_shell(&qname, Some(&name), &format!("<i data-nk=modules></i>{}", body))).into_response()
 }
 
-async fn quiz_retake(State(st): State<AppState>, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
+// v0.2.38: retake grants are policy-gated. strict (default) blocks; agent
+// requires the Bearer agent token (optional ?student=ID); open keeps the
+// legacy learner-side button with the 3-extra cap.
+async fn quiz_retake(
+    State(st): State<AppState>,
+    AxPath((dir, stem)): AxPath<(String, String)>,
+    headers: HeaderMap,
+    AxQuery(q): AxQuery<HashMap<String, String>>,
+) -> Response {
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
     };
     let Some((_, quiz, _)) = find_quiz(&snap, &dir, &stem) else {
-        return (axum::http::StatusCode::NOT_FOUND, "no such quiz").into_response();
+        return (StatusCode::NOT_FOUND, "no such quiz").into_response();
     };
-    let sid = "guest";
+    let back = format!("/m/{}/quiz/{}", dir, stem);
+    let wants_html = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .contains("text/html");
+    let sid = match retake_policy(&quiz) {
+        "strict" => {
+            return retake_denied(
+                wants_html,
+                &back,
+                StatusCode::FORBIDDEN,
+                &format!("'{}' has retakes: strict — attempts are final. Set retakes:'agent' or 'open' in the quiz JSON to allow more.", quiz.id),
+            );
+        }
+        "agent" => {
+            if !agent_ok(&headers) {
+                return retake_denied(
+                    wants_html,
+                    &back,
+                    StatusCode::UNAUTHORIZED,
+                    &format!("'{}' has retakes: agent — POST .../retake must carry the Bearer agent token (optional ?student=ID; defaults to the local learner).", quiz.id),
+                );
+            }
+            q.get("student").cloned().unwrap_or_else(|| "guest".to_string())
+        }
+        _ => "guest".to_string(),
+    };
     let db = st.0.db.lock().unwrap();
-    let credit = retake_credit(&db, &quiz.id, sid);
+    let credit = retake_credit(&db, &quiz.id, &sid);
     if credit >= 3 {
-        return Redirect::to(&format!("/m/{}/quiz/{}", dir, stem)).into_response();
+        return retake_denied(wants_html, &back, StatusCode::FORBIDDEN, &format!("retake cap reached ({credit}/3) for '{}'.", quiz.id));
     }
     db.execute(
         "INSERT INTO quiz_retakes(quiz_id, student_id, extra, at) VALUES (?1, ?2, 1, ?3)",
         rusqlite::params![quiz.id, sid, now_ts()],
     )
     .ok();
-    Redirect::to(&format!("/m/{}/quiz/{}", dir, stem)).into_response()
+    if wants_html {
+        Redirect::to(&back).into_response()
+    } else {
+        Json(json!({ "ok": true, "quiz": quiz.id, "student": sid, "retakes_granted": credit + 1 })).into_response()
+    }
+}
+
+fn retake_denied(wants_html: bool, back: &str, status: StatusCode, msg: &str) -> Response {
+    if wants_html {
+        // The quiz page's blocked-policy note already explains the situation.
+        Redirect::to(back).into_response()
+    } else {
+        (status, Json(json!({ "error": msg, "field": "retakes" }))).into_response()
+    }
 }
 
 async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, Form(answers): Form<HashMap<String, String>>) -> Response {
@@ -2289,6 +2363,13 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
         } else {
             body.push_str(&format!("<p class=due>Due {}</p>", fmt_due(d)));
         }
+    }
+    if let Some(md) = a.body.as_deref() {
+        // v0.2.38 handout: assignment prose lives in the assignment JSON itself.
+        let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        let mut rendered = String::new();
+        html::push_html(&mut rendered, MdParser::new_ext(md, opts));
+        body.push_str(&format!("<div class=handout>{rendered}</div>"));
     }
     let mode = a.submission.as_ref().map(|s| s.mode.clone()).unwrap_or_else(|| "none".into());
     if mode == "upload" {

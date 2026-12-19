@@ -1,6 +1,7 @@
 {
   "id": "hw-energy-1",
   "title": "Pendulum lab report",
+  "body": "## Handout\n\nMeasure the pendulum period for three string lengths. For each run record\nlength, period, and your timing uncertainty; submit the notebook plus a one-page\nwrite-up. Compare measured periods against `T = 2\u03c0√(L/g)` and report the residual.",
   "due": "2026-12-27T23:59",
   "fields": ["energy", "lab_skills"],
   "review": "agent",

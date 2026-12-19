@@ -62,6 +62,11 @@ Quiz behavior knobs (top-level, all optional):
                                 // late submissions are flagged server-side (limit + 60s grace)
  "reveal_answers": "after_last", // review table shows your vs correct answers:
                                 // always | after_last (default) | never
+ "retakes": "strict",            // attempt-exhaustion policy (v0.2.38):
+                                // strict (default) = attempts:N means N, full stop
+                                // agent = no learner button; the reviewing agent grants retakes via
+                                //         Bearer POST /m/{module}/quiz/{stem}/retake?student={id}
+                                // open = legacy learner-side retake button (max 3 extras)
  "questions": [ … ]}
 ```
 
@@ -72,8 +77,18 @@ in course.yaml; the quiz's own value wins.
 
 ```json
 {"id":"hw-3","title":"Report","review":"agent",
+ "body":"## Handout\n\nThree runs minimum. Report **uncertainty** in a table.",
  "submission":{"mode":"upload","accept":[".ipynb",".pdf"],"max_mb":20}}
 ```
+
+`body` (v0.2.38, optional): markdown prose rendered as the assignment page's
+handout — lab instructions live in the assignment JSON, no module.md gymnastics.
+Omitted → the page shows only chips, due date, and the submission form.
+
+Typed-answer assignments (no files): `"submission":{"mode":"answer"}` — the
+learner submits a textarea; agents POST `answer=…` urlencoded to the assignment
+URL or the dedicated `…/answer` endpoint. `mode:none` omits the form.
+Rejections return `{"error": …, "field": …}` (API) or a banner on the page (browser).
 
 Omit `submission` → no upload. Omit `due` → no deadline (default).
 
@@ -109,8 +124,10 @@ best scores show on the dashboard. Text answers queue in `review_queue` (kind
 ## Machine-readable views (for agents)
 
 - `GET /m/{module}/quiz/{stem}/spec` → compact JSON: question list (kind, prompt,
-  options, max, auto_graded), attempt policy (limit/used/left, time_limit_min,
-  reveal state) and full attempt history with durations + time-limit flags.
+  options, max, auto_graded), attempt policy (limit/used/left incl. granted retakes,
+  retake_policy, retake_credit, time_limit_min, reveal state) and full attempt
+  history with durations + time-limit flags. (`duration_seconds` is client-stamped
+  by the timed form; null means the attempt was POSTed without a browser start stamp.)
 - `GET /m/{module}/assignment/{stem}/spec` → mode, accept list, limits, due, fields, and your submission statuses/grades.
 - `GET /me/progress` → learner summary: best quiz scores, latest submission
   status per assignment, completed interactives, bridge lab grades.
@@ -178,6 +195,12 @@ GET  /api/v1/submissions?status=pending     uploads + files[{name,size,path}]
 POST /api/v1/submissions/{id}/grade         {"score","max"?,"feedback"?}
 GET  /api/v1/radar/{student}                per-field {field,score,max,mastery}
 GET  /api/v1/grades                         full snapshot
+GET  /api/v1/validation                     live file-validation report (v0.2.37):
+                                          {ok,error_count,warning_count,problems[{severity,file,message}]}
+POST /m/{module}/quiz/{stem}/retake         retake grant (v0.2.38): needs Bearer token when retakes:"agent";
+                                          403 under retakes:"strict" (default)
+POST /m/{module}/assignment/{stem}          learner-side submits: urlencoded answer=… (mode:answer)
+                                          or multipart file(s) (mode:upload); API rejects name the field
 ```
 
 Uploads land in `uploads/{assignment-id}/{submission-token}/` on the uploads volume.

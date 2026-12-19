@@ -15,6 +15,10 @@
       "type": "integer",
       "minimum": 1
     },
+    "retakes": {
+      "enum": ["strict", "agent", "open"],
+      "description": "v0.2.38 attempt-exhaustion policy. strict (default): attempts:N means N. agent: learner sees no retake button; the reviewing agent grants retakes via Bearer POST /m/{module}/quiz/{stem}/retake?student={id}. open: legacy behavior — learner-side retake button, max 3 extras."
+    },
     "questions": {
       "type": "array",
       "minItems": 1,
