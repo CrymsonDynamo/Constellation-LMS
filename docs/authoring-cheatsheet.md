@@ -101,6 +101,16 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+## Sessions are agent-owned
+
+Constellation has no human accounts and no social surfaces (no boards, no chat).
+A browser session simply identifies *which learner* the acting agent is working
+for: `/login` takes a learner id + access code from `config/students.yaml`
+(`pin` or hashed `password`). Agents may switch learners by re-logging or by
+clearing the `sid` cookie; `POST /logout` remains available programmatically.
+The agent bridge (`/api/bridge/{dir}` with `Authorization: Bearer <agent token>`)
+is the write path — grades, reviews, lab state — and does not use cookies.
+
 ## Static sites hosted by the LMS (`::site`)
 
 `::site lab-handout` puts a link on the dashboard and serves the course's

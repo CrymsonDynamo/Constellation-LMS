@@ -314,11 +314,11 @@ async fn login_page() -> Response {
     if AUTH_OPEN.load(Ordering::Relaxed) {
         return Redirect::to("/").into_response();
     }
-    let cred = if PIN_MODE.load(Ordering::Relaxed) { "PIN" } else { "Password" };
+    let cred = if PIN_MODE.load(Ordering::Relaxed) { "Access code" } else { "Secret" };
     Html(page_shell(
-        "Sign in",
+        "Access",
         None,
-        &format!("<div class=loginbox><h1>Sign in</h1><p class=note>Use the student id your agent gave you.</p><form method=post><label for=studentin>Student id</label><input id=studentin name=student autocomplete=username required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password autocomplete=current-password required><button class=btnprimary type=submit>Sign in</button></form></div>"),
+        &format!("<div class=loginbox><h1>Access</h1><p class=note>Identify the learner this session acts for. Learners are agent-run; codes come from course config.</p><form method=post><label for=studentin>Learner id</label><input id=studentin name=student required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password required><button class=btnprimary type=submit>Open session</button></form></div>"),
     )).into_response()
 }
 
@@ -363,9 +363,9 @@ async fn login_post(State(st): State<AppState>, Form(fields): Form<HashMap<Strin
     }
     let (bad, cred) = if pin_mode { ("wrong PIN", "PIN") } else { ("wrong password", "Password") };
     Html(page_shell(
-        "Sign in",
+        "Access",
         None,
-        &format!("<p class=bad>Unknown student or {bad}.</p><form method=post><label>Student id <input name=student></label><label>{cred} <input name=password type=password></label><button>Sign in</button></form>"),
+        &format!("<div class=loginbox><p class=bad>Unknown learner or {bad}.</p><form method=post><label for=studentin>Learner id</label><input id=studentin name=student required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password required><button class=btnprimary type=submit>Open session</button></form></div>"),
     )).into_response()
 }
 
@@ -538,7 +538,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         if AUTH_OPEN.load(Ordering::Relaxed) {
             String::new()
         } else {
-            "<form method=post action=/logout class=signout><button class=linkbtn>sign out</button></form>".to_string()
+            String::new()
         }
     ));
     body.push_str("<div id=constel></div>");
@@ -772,7 +772,7 @@ async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): Ax
         ));
     }
     pager.push_str("</div>");
-    let help = "<div class=helpbox><strong>Stuck on something?</strong> Post it on the class board — questions get answered there, and your instructor sees everything you hand in.</div>";
+    let help = "<div class=helpbox><strong>Where answers come from:</strong> auto-graded questions check themselves instantly; free-text answers and uploads are graded by the course agent, which sees every submission. There is no class board — the agent reviews you directly.</div>";
     Html(page_shell(&title, Some(&name), &format!("{}{}{}", body_html, help, pager))).into_response()
 }
 
@@ -1091,7 +1091,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                 )),
                 QuestionKind::Text => {
                     form.push_str(&format!("<textarea name=q{i} rows=4 placeholder=\"Type your answer\"></textarea>",));
-                    form.push_str("<p class=note>Free-text answers are graded by hand, not instantly.</p>");
+                    form.push_str("<p class=note>Free-text answers go to the reviewing agent, not instant grading.</p>");
                 }
             }
             form.push_str("</fieldset>");
@@ -2675,7 +2675,7 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     } else {
     match student {
         Some(_) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
-            "<nav><div class=navin><strong>{}</strong><form method=post action=/logout><button class=linkbtn>sign out</button></form></div></nav>",
+            "<nav><div class=navin><strong>{}</strong></div></nav>",
             esc(&nav_title())
         ),
         Some(_) => format!("<nav><div class=navin><strong>{}</strong></div></nav>", esc(&nav_title())),
