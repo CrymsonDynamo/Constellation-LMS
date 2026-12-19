@@ -826,8 +826,33 @@ async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): Ax
         ));
     }
     pager.push_str("</div>");
+    // surface per-module authoring problems to the acting agent
+    let warn = {
+        let m = snap.outcome.modules.iter().find(|m| m.name == dir);
+        match m.map(|m| &m.problems) {
+            Some(ps) if !ps.is_empty() => {
+                let mut w = String::from("<div class=warnbox><strong>Authoring issues in this module</strong><ul>");
+                for p in ps {
+                    let sev = match p.severity {
+                        constellation_core::validate::Severity::Error => "error",
+                        constellation_core::validate::Severity::Warning => "warn",
+                    };
+                    w.push_str(&format!(
+                        "<li><span class=sev{}>{}</span> <code>{}</code> — {}</li>",
+                        if sev == "error" { "err" } else { "" },
+                        sev,
+                        esc(&p.file),
+                        esc(&p.message)
+                    ));
+                }
+                w.push_str("</ul></div>");
+                w
+            }
+            _ => String::new(),
+        }
+    };
     let help = "<div class=helpbox><strong>Where answers come from:</strong> auto-graded questions check themselves instantly; free-text answers and uploads are graded by the course agent, which sees every submission. There is no class board — the agent reviews you directly.</div>";
-    Html(page_shell(&title, Some(&name), &format!("<i data-nk=modules></i>{}{}{}", body_html, help, pager))).into_response()
+    Html(page_shell(&title, Some(&name), &format!("<i data-nk=modules></i>{}{}{}{}", body_html, warn, help, pager))).into_response()
 }
 
 /// Split module.md on `::directive` lines; Markdown chunks render through
@@ -1159,6 +1184,15 @@ async fn course_spec(State(st): State<AppState>, jar: CookieJar) -> Response {
                     "due": a.due,
                 }))
                 .collect();
+            let problems: Vec<JValue> = m
+                .problems
+                .iter()
+                .map(|p| serde_json::json!({
+                    "file": p.file,
+                    "severity": format!("{:?}", p.severity).to_lowercase(),
+                    "message": p.message,
+                }))
+                .collect();
             serde_json::json!({
                 "dir": m.name,
                 "title": module_title(&snap, &m.name),
@@ -1166,6 +1200,7 @@ async fn course_spec(State(st): State<AppState>, jar: CookieJar) -> Response {
                 "competencies": competencies,
                 "quizzes": quizzes,
                 "assignments": assignments,
+                "problems": problems,
             })
         })
         .collect();
@@ -2781,6 +2816,12 @@ a.mchip:hover{border-color:var(--gold);color:var(--tx);text-decoration:none}
 .prose code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13.5px ui-monospace,monospace;color:#ffd9a0;white-space:nowrap}
 .helpbox{border:0;border-left:2px solid var(--gold);background:var(--panel);padding:14px 18px;margin:30px 0 0;font-size:13.5px;color:var(--dim)}
 .helpbox strong{color:var(--tx)}
+.warnbox{border:0;border-left:2px solid var(--red);background:rgba(60,20,20,.25);padding:12px 16px;margin:18px 0}
+.warnbox strong{color:#ffd0c9;font-size:13px}
+.warnbox ul{margin:8px 0 0;padding-left:16px;font-size:13px;color:var(--dim)}
+.warnbox code{font:12px ui-monospace,monospace;color:#c6d2e4}
+.sev,.severr{font:10px ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--gold2);border-bottom:1px solid var(--gold2)}
+.severr{color:var(--red);border-bottom-color:var(--red)}
 .pager{display:flex;justify-content:space-between;gap:18px;margin:52px 0 0;border-top:1px solid var(--line);padding-top:20px}
 .pager a{border:1px solid var(--line2);padding:9px 16px;color:var(--tx);display:block;min-width:180px}
 .pager a:hover{border-color:var(--gold);text-decoration:none;background:var(--panel)}
