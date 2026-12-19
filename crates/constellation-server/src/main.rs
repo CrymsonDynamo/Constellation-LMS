@@ -351,10 +351,11 @@ async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response
     let learner = student_of(&st, &jar).map(|(id, _)| id).unwrap_or_else(|| "—".into());
     let open = AUTH_OPEN.load(Ordering::Relaxed);
     let body = format!(
-        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div>",
+        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
         esc(&learner),
         if open { "OPEN MODE" } else { "CREDENTIALED" },
-        if open { "This course is open mode: " } else { "This course requires access codes. " }
+        if open { "This course is open mode: " } else { "This course requires access codes. " },
+        env!("CARGO_PKG_VERSION")
     );
     Html(page_shell("Agent reference", None, &body)).into_response()
 }
@@ -1236,7 +1237,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     qdef
                         .as_ref()
                         .and_then(|q| q.explain.clone())
-                        .map(|e| format!("<div class=why>{}</div>", esc(&e)))
+                        .map(|e| format!("<div class=why><span class=whytag>WHY</span>{}</div>", esc(&e)))
                         .unwrap_or_default()
                 } else {
                     String::new()
@@ -2581,7 +2582,8 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qdetail th{white-space:nowrap}
 .qdetail td.ans em{color:var(--tx)}
 .qdetail .noneed{color:#3d4c63}
-.why{color:var(--dim);font-size:12.5px;margin-top:5px;border-left:2px solid #3a4f70;padding-left:8px}
+.why{color:var(--dim);font-size:12.5px;margin-top:6px;border-left:2px solid #3a4f70;padding-left:8px}
+.whytag{display:inline-block;font:10px ui-monospace,monospace;letter-spacing:.1em;color:#7d93b4;border:1px solid #2d3f5b;padding:1px 5px;margin-right:8px;vertical-align:1px}
 .agentcols{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:14px}
 .agentcols ul{margin:6px 0 16px;padding-left:18px;line-height:1.7;font-size:14px}
 .agentcols code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13px ui-monospace,monospace;color:#ffd9a0}
@@ -2596,6 +2598,7 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qchip:hover{border-color:#4a6a94;color:var(--tx)}
 .qchip.done{border-color:#4a6a94;color:var(--tx);background:#16222f}
 #quiztime{font-variant-numeric:tabular-nums}
+.lchip{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);border:1px solid var(--line);padding:3px 9px}
 .scnum{color:var(--faint);font:12px ui-monospace,monospace;margin-left:8px}
 .ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:#a9b8cf}
 iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;border-radius:3px;}
@@ -2902,12 +2905,21 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let nav = if body.starts_with("</main>") {
         String::new() // dashboard: sky is the top of the page; no nav band
     } else {
+    let learner_chip = match student {
+        Some(n) if !n.is_empty() && n != "Class" => format!("<span class=lchip>{}</span>", esc(n)),
+        _ => String::new(),
+    };
     match student {
         Some(_) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
-            "<nav><div class=navin><strong>{}</strong></div></nav>",
-            esc(&nav_title())
+            "<nav><div class=navin><strong>{}</strong>{}</div></nav>",
+            esc(&nav_title()),
+            learner_chip
         ),
-        Some(_) => format!("<nav><div class=navin><strong>{}</strong></div></nav>", esc(&nav_title())),
+        Some(_) => format!(
+            "<nav><div class=navin><strong>{}</strong>{}</div></nav>",
+            esc(&nav_title()),
+            learner_chip
+        ),
         None => format!("<nav><div class=navin><strong>{}</strong></div></nav>", esc(&nav_title())),
     }
     };
