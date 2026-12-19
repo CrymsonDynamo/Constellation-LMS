@@ -106,6 +106,7 @@ best scores show on the dashboard. Text answers queue in `review_queue` (kind
 - `GET /m/{module}/quiz/{stem}/spec` → compact JSON: question list (kind, prompt,
   options, max, auto_graded), attempt policy (limit/used/left, time_limit_min,
   reveal state) and full attempt history with durations + time-limit flags.
+- `GET /m/{module}/assignment/{stem}/spec` → mode, accept list, limits, due, fields, and your submission statuses/grades.
 - `GET /me/progress` → learner summary: best quiz scores, latest submission
   status per assignment, completed interactives, bridge lab grades.
 

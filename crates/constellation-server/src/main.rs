@@ -197,6 +197,7 @@ fn main() -> anyhow::Result<()> {
         .route("/api/bridge/{dir}", post(api_bridge))
         .route("/m/{dir}/quiz/{stem}/spec", get(quiz_spec))
         .route("/me/progress", get(me_progress))
+        .route("/m/{dir}/assignment/{stem}/spec", get(assignment_spec))
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state);
 
@@ -1014,6 +1015,54 @@ async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
         "reveal_answers": show_answers,
         "questions": questions,
         "history": attempts,
+    });
+    axum::Json(body).into_response()
+}
+
+async fn assignment_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
+    let Some((sid, _)) = student_of(&st, &jar) else {
+        return (axum::http::StatusCode::UNAUTHORIZED, "no session").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    let Some(a) = find_assignment(&snap, &dir, &stem) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such assignment").into_response();
+    };
+    let mode = a.submission.as_ref().map(|s| s.mode.clone()).unwrap_or_else(|| "none".into());
+    let subs: Vec<JValue> = {
+        let db = st.0.db.lock().unwrap();
+        let mut s = db
+            .prepare("SELECT id, status, score, max, feedback, created_at FROM submissions WHERE assignment_id=?1 AND student_id=?2 ORDER BY id DESC")
+            .unwrap();
+        s.query_map(rusqlite::params![a.id, sid], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?,
+                "status": r.get::<_, String>(1)?,
+                "score": r.get::<_, Option<f64>>(2)?,
+                "max": r.get::<_, Option<f64>>(3)?,
+                "feedback": r.get::<_, Option<String>>(4)?,
+                "submitted_at": r.get::<_, i64>(5)?,
+                "submitted_label": fmt_epoch(r.get::<_, i64>(5)?),
+            }))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    };
+    let body = serde_json::json!({
+        "assignment": a.id,
+        "title": a.title.clone().unwrap_or_else(|| humanize_slug(&a.id)),
+        "module": dir,
+        "mode": mode,
+        "review": a.review.clone().unwrap_or_else(|| "none".into()),
+        "uploads_enabled": cfg.features.uploads,
+        "accept": a.submission.as_ref().and_then(|s| if s.accept.is_empty() { None } else { Some(s.accept.clone()) }),
+        "max_files": a.submission.as_ref().and_then(|s| s.max_files),
+        "max_mb": a.submission.as_ref().and_then(|s| s.max_mb),
+        "due": a.due,
+        "fields": a.fields,
+        "submissions": subs,
     });
     axum::Json(body).into_response()
 }
