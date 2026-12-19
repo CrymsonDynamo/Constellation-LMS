@@ -198,6 +198,7 @@ fn main() -> anyhow::Result<()> {
         .route("/switch/{id}", get(switch_learner))
         .route("/agent", get(agent_reference))
         .route("/spec", get(course_spec))
+        .route("/modules", get(modules_page))
         .route("/m/{dir}/quiz/{stem}/spec", get(quiz_spec))
         .route("/me/progress", get(me_progress))
         .route("/m/{dir}/assignment/{stem}/spec", get(assignment_spec))
@@ -359,7 +360,7 @@ async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response
         if open { "This course is open mode: " } else { "This course requires access codes. " },
         env!("CARGO_PKG_VERSION")
     );
-    Html(page_shell("Agent reference", None, &body)).into_response()
+    Html(page_shell("Agent reference", None, &format!("<i data-nk=agent></i>{}", body))).into_response()
 }
 
 async fn login_page() -> Response {
@@ -824,7 +825,7 @@ async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): Ax
     }
     pager.push_str("</div>");
     let help = "<div class=helpbox><strong>Where answers come from:</strong> auto-graded questions check themselves instantly; free-text answers and uploads are graded by the course agent, which sees every submission. There is no class board — the agent reviews you directly.</div>";
-    Html(page_shell(&title, Some(&name), &format!("{}{}{}", body_html, help, pager))).into_response()
+    Html(page_shell(&title, Some(&name), &format!("<i data-nk=modules></i>{}{}{}", body_html, help, pager))).into_response()
 }
 
 /// Split module.md on `::directive` lines; Markdown chunks render through
@@ -1000,6 +1001,97 @@ fn grade(q: &Question, sub: Option<&String>) -> (f64, JValue) {
         }
         QuestionKind::Text => (0.0, stored), // scored by the reviewing agent via the queue
     }
+}
+
+async fn modules_page(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let Some((sid, name)) = student_of(&st, &jar) else {
+        return Redirect::to("/login").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    let quiz_stats: std::collections::HashMap<String, (u32, f64, f64)> = {
+        let rows: Vec<(String, u32, f64, f64)> = {
+            let db = st.0.db.lock().unwrap();
+            let mut s = db
+                .prepare("SELECT quiz_id, COUNT(*), MAX(score), MAX(auto_max) FROM quiz_attempts WHERE student_id=?1 GROUP BY quiz_id")
+                .unwrap();
+            s.query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        rows.into_iter().map(|(q, n, sc, mx)| (q, (n, sc, mx))).collect()
+    };
+    let sub_stats: std::collections::HashMap<String, (String, Option<f64>, Option<f64>)> = {
+        let rows: Vec<(String, String, Option<f64>, Option<f64>)> = {
+            let db = st.0.db.lock().unwrap();
+            let mut s = db
+                .prepare("SELECT assignment_id, status, score, max FROM (SELECT assignment_id, status, score, max FROM submissions WHERE student_id=?1 ORDER BY id DESC) GROUP BY assignment_id")
+                .unwrap();
+            s.query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        rows.into_iter().map(|(a, status, sc, mx)| (a, (status, sc, mx))).collect()
+    };
+    let mut body = String::from("<i data-nk=modules></i><h1>Modules</h1><p class=note>Everything this course serves, in delivery order.</p>");
+    for m in &snap.outcome.modules {
+        let title = module_title(&snap, &m.name);
+        let n_pages = m.items.iter().filter(|i| matches!(i, Item::Page(_))).count();
+        let n_quiz = m.items.iter().filter(|i| matches!(i, Item::Quiz { .. })).count();
+        let n_hw = m.items.iter().filter(|i| matches!(i, Item::Assignment { .. })).count();
+        body.push_str(&format!(
+            "<section class=modrow><a class=modt href=\"/m/{}\">{}</a><span class=modc>{} page{} · {} quiz{} · {} assignment{}</span>",
+            esc(&m.name),
+            esc(&title),
+            n_pages,
+            if n_pages == 1 { "" } else { "s" },
+            n_quiz,
+            if n_quiz == 1 { "" } else { "es" },
+            n_hw,
+            if n_hw == 1 { "" } else { "s" }
+        ));
+        for item in &m.items {
+            match item {
+                Item::Quiz { file, parsed } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    let stat = match quiz_stats.get(&parsed.id) {
+                        Some((n, sc, mx)) => {
+                            let label = if *n == 1 { "1 attempt".to_string() } else { format!("{} attempts", n) };
+                            let cls = if *sc <= 0.0 { "zero" } else { "done" };
+                            format!("<span class=\"mstat {}\">{} · {:.1}/{:.0}</span>", cls, label, sc, mx)
+                        }
+                        None => "<span class=mstat>not attempted</span>".to_string(),
+                    };
+                    body.push_str(&format!(
+                        "<div class=modi><span class=mtype>QUIZ</span><a href=\"/m/{}/quiz/{}\">{}</a>{}</div>",
+                        esc(&m.name),
+                        esc(stem),
+                        esc(&humanize_slug(&parsed.id)),
+                        stat
+                    ));
+                }
+                Item::Assignment { file, parsed } => {
+                    let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    let stat = match sub_stats.get(&parsed.id) {
+                        Some((_status, Some(sc), Some(mx))) => format!("<span class=mstat done>graded {:.1}/{:.0}</span>", sc, mx),
+                        Some((status, _, _)) => format!("<span class=mstat pend>{}</span>", esc(status)),
+                        None => "<span class=mstat>no submission</span>".to_string(),
+                    };
+                    body.push_str(&format!(
+                        "<div class=modi><span class=mtype>ASSIGNMENT</span><a href=\"/m/{}/assignment/{}\">{}</a>{}</div>",
+                        esc(&m.name),
+                        esc(stem),
+                        esc(parsed.title.as_deref().unwrap_or(&parsed.id)),
+                        stat
+                    ));
+                }
+                _ => {}
+            }
+        }
+        body.push_str("</section>");
+    }
+    Html(page_shell("Modules", Some(&name), &body)).into_response()
 }
 
 async fn course_spec(State(st): State<AppState>, jar: CookieJar) -> Response {
@@ -1364,7 +1456,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
     let mut form = String::new();
     if blocked {
         form.push_str(&format!(
-            "<p class=bad>Attempt limit reached ({}). Your results stand.</p>",
+            "<p class=limitnote>Attempt limit reached ({}). Your results stand.</p>",
             limit.unwrap_or(0)
         ));
     } else {
@@ -1466,7 +1558,7 @@ upd();}})();</script>",
         form,
         quiz.questions.len()
     );
-    Html(page_shell(&qname, Some(&name), &body)).into_response()
+    Html(page_shell(&qname, Some(&name), &format!("<i data-nk=modules></i>{}", body))).into_response()
 }
 
 async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, Form(answers): Form<HashMap<String, String>>) -> Response {
@@ -2046,7 +2138,7 @@ async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
     }
     body.push_str("</table></div></div>");
     body.push_str("<p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions, grade drop files (grades/*.json). Fields with no graded work sit at 0.</p>");
-    Html(page_shell("Competency radar", Some(&name), &body)).into_response()
+    Html(page_shell("Competency radar", Some(&name), &format!("<i data-nk=grades></i>{}", body))).into_response()
 }
 
 // ---------- assignments ----------
@@ -2156,7 +2248,7 @@ async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir
         body.push_str("</table>");
     }
     body.push_str("<script>(function(){var dz=document.querySelector('.dropzone');if(!dz)return;var fi=dz.querySelector('input[type=file]');['dragover','dragenter'].forEach(function(e){dz.addEventListener(e,function(ev){ev.preventDefault();dz.classList.add('over');});});['dragleave','drop'].forEach(function(e){dz.addEventListener(e,function(ev){ev.preventDefault();dz.classList.remove('over');if(ev.dataTransfer&&ev.dataTransfer.files&&fi){fi.files=ev.dataTransfer.files;dz.dispatchEvent(new Event('change'));}});});fi&&fi.addEventListener('change',function(){var n=fi.files.length;var old=dz.querySelector('.fileinfo');if(old)old.remove();if(n){var p=document.createElement('p');p.className='note fileinfo';p.textContent=n+' file'+(n>1?'s':'')+' selected: '+[].slice.call(fi.files).map(function(f){return f.name;}).join(', ');dz.appendChild(p);}});})();</script>");
-    Html(page_shell(&atitle, Some(&name), &body)).into_response()
+    Html(page_shell(&atitle, Some(&name), &format!("<i data-nk=modules></i>{}", body))).into_response()
 }
 
 // ---------- submissions (uploads / answers) ----------
@@ -2600,7 +2692,7 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;ba
 nav{border-bottom:1px solid var(--line);background:rgba(4,7,13,.72);}
 .navin{max-width:1080px;margin:0 auto;padding:10px 22px;display:flex;align-items:center;gap:14px;}
 nav strong{color:#eef4ff;font-size:14.5px}
-nav .tag{font:10.5px ui-monospace,monospace;color:var(--faint);letter-spacing:.14em;text-transform:uppercase;border:1px solid var(--line);padding:2px 7px;border-radius:2px;}
+nav .tag{font:10.5px ui-monospace,monospace;color:var(--faint);letter-spacing:.14em;text-transform:uppercase;border:1px solid var(--line);padding:2px 7px;}
 nav form{margin-left:auto}
 .linkbtn{background:none;border:0;color:var(--dim);font:13px system-ui,sans-serif;cursor:pointer;padding:0;}
 .linkbtn:hover{color:var(--tx);text-decoration:underline}
@@ -2617,46 +2709,46 @@ h3{color:#dbe6f3;font-size:14.5px;font-weight:600;margin:20px 0 4px}
 .crumbs a{color:var(--dim)}
 .crumbs a:hover{color:var(--tx)}
 .crumbs .here{color:var(--tx)}
-.meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 20px;color:var(--dim);font-size:12.5px;}
+.meta{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:12px 0 26px;color:var(--dim);font-size:13px;line-height:1.7;}
 .meta .mchip{font:11px ui-monospace,monospace;letter-spacing:.06em;color:var(--faint);padding:2px 2px;}
 .meta .mchip:after{content:"·";margin-left:9px;color:#2b3b52}
 .meta .mchip:last-child:after{content:none}
-a.mchip{border:1px solid var(--line2);border-radius:2px;color:var(--dim);padding:2px 9px}
+a.mchip{border:0;border-bottom:1px solid var(--line2);color:var(--lnk);padding:0 1px}
 a.mchip:hover{border-color:var(--gold);color:var(--tx);text-decoration:none}
-.badge,.chip{background:var(--panel2);border:1px solid var(--line2);border-radius:2px;padding:1px 7px;font-size:11px;color:#a9bcd6;letter-spacing:.05em}
+.badge,.chip{background:transparent;border:0;padding:0 0 0 2px;font-size:10.5px;font-family:ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:#7e91ab9bcd6;letter-spacing:.05em}
 .due{color:var(--gold2);font-size:12.5px}.bad{color:var(--red)}.overdue{color:var(--red);font-weight:600;font-size:12.5px}
 .score{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .prose{max-width:68ch}
 .prose p{margin:14px 0}
-.prose code{background:#101a2c;border:1px solid #243349;border-radius:2px;padding:1px 6px;font:13.5px ui-monospace,monospace;color:#ffd9a0;white-space:nowrap}
-.helpbox{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:12px 16px;margin:30px 0 0;font-size:13.5px;color:var(--dim)}
+.prose code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13.5px ui-monospace,monospace;color:#ffd9a0;white-space:nowrap}
+.helpbox{border:0;border-left:2px solid var(--gold);background:var(--panel);padding:14px 18px;margin:30px 0 0;font-size:13.5px;color:var(--dim)}
 .helpbox strong{color:var(--tx)}
-.pager{display:flex;justify-content:space-between;gap:16px;margin:44px 0 0;border-top:1px solid var(--line);padding-top:16px}
-.pager a{border:1px solid var(--line2);border-radius:3px;padding:9px 16px;color:var(--tx);display:block;min-width:180px}
+.pager{display:flex;justify-content:space-between;gap:18px;margin:52px 0 0;border-top:1px solid var(--line);padding-top:20px}
+.pager a{border:1px solid var(--line2);padding:9px 16px;color:var(--tx);display:block;min-width:180px}
 .pager a:hover{border-color:var(--gold);text-decoration:none;background:var(--panel)}
 .pager .dir{font:10.5px ui-monospace,monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);display:block;margin-bottom:2px}
 .pager .spacer{flex:1}
-button{background:var(--gold);border:0;border-radius:3px;color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;cursor:pointer;}
+button{background:var(--gold);border:0;color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;cursor:pointer;}
 button:hover{background:#ffc55c}
 button:disabled{background:#33405a;color:#7e91ab;cursor:not-allowed}
 .ghost{background:transparent;border:1px solid var(--line2);color:var(--tx);}
 .ghost:hover{border-color:var(--gold);background:var(--panel)}
-.btnprimary{display:inline-block;background:var(--gold);color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;border-radius:3px;}
+.btnprimary{display:inline-block;background:var(--gold);color:#171207;font-weight:700;font-size:13.5px;padding:9px 18px;}
 .btnprimary:hover{background:#ffc55c;text-decoration:none}
-.copybtn{background:var(--panel2);border:1px solid var(--line2);border-radius:2px;color:var(--dim);font-size:11px;padding:2px 8px;cursor:pointer}
+.copybtn{background:var(--panel2);border:1px solid var(--line2);color:var(--dim);font-size:11px;padding:2px 8px;cursor:pointer}
 .qslug{font:11px ui-monospace,monospace;color:var(--faint)}
 .radar2col{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:36px;align-items:center;margin-top:10px}
 @media (max-width:860px){.radar2col{grid-template-columns:1fr}}
-fieldset.qcard{border:1px solid var(--line);background:var(--panel);margin:14px 0;padding:14px 18px;border-radius:3px;}
+fieldset.qcard{border:1px solid var(--line);border-left:2px solid #243349;background:var(--panel);margin:20px 0;padding:18px 22px;}
 fieldset.qcard legend{color:#f2f6fb;font-weight:600;font-size:14.5px;padding:0 6px;}
-.qnum{font:11px ui-monospace,monospace;color:var(--gold2);border:1px solid #4d3c1d;background:#1a130a;border-radius:2px;padding:1px 7px;margin-right:8px;}
+.qnum{font:11px ui-monospace,monospace;color:var(--gold2);border:1px solid #4d3c1d;background:#1a130a;padding:1px 7px;margin-right:8px;}
 .max{color:var(--faint);font-weight:400;font-size:12.5px;font-variant-numeric:tabular-nums}
 .opts{margin-top:10px}
-.opts label,.qtruefalse label{display:flex;gap:11px;align-items:center;margin:0;padding:8px 10px;border-radius:3px;cursor:pointer;color:var(--tx);font-size:14.5px;border:1px solid transparent;}
+.opts label,.qtruefalse label{display:flex;gap:12px;align-items:center;margin:0;padding:9px 10px;cursor:pointer;color:var(--tx);font-size:14.5px;border:1px solid transparent;}
 .opts label:hover,.qtruefalse label:hover{background:var(--panel2)}
-input[type=radio]{appearance:none;-webkit-appearance:none;width:15px;height:15px;flex:none;border:1.5px solid #465b7d;border-radius:2px;background:var(--panel2);margin:0;}
+input[type=radio]{appearance:none;-webkit-appearance:none;width:15px;height:15px;flex:none;border:1.5px solid #465b7d;background:var(--panel2);margin:0;}
 input[type=radio]:checked{background:var(--gold);border-color:var(--gold);box-shadow:inset 0 0 0 2px #171207;}
-textarea{width:100%;background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:9px;box-sizing:border-box;border-radius:3px;font:14px ui-monospace,monospace}
+textarea{width:100%;background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:9px;box-sizing:border-box;font:14px ui-monospace,monospace}
 .note{color:var(--dim);font-size:13px}
 .submitbar{display:flex;gap:14px;align-items:center;margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--line)}
 .past{border:1px solid var(--line);border-left:2px solid #4a6a94;background:var(--panel);padding:14px 18px;margin:22px 0 10px}
@@ -2669,12 +2761,13 @@ textarea{width:100%;background:#101a2c;border:1px solid var(--line2);color:var(-
 .btnprimary{font-size:14px;padding:10px 20px}
 .pager a{font-size:14.5px;border-color:#3a4d6b}
 .submitbar .attemptstate{font:12px ui-monospace,monospace;color:var(--dim)}
-.attempt{margin:10px 0;font-size:13.5px;color:var(--dim)}
+.attempt{margin:14px 0 6px;font-size:13.5px;color:var(--dim)}
 details.attempt summary{cursor:pointer;padding:2px 0}
 details.attempt summary:hover{color:var(--tx)}
 details.attempt[open] summary{margin-bottom:6px}
 .attempt strong{color:var(--tx);font-variant-numeric:tabular-nums}
-table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:680px}
+table.qdetail{border-collapse:collapse;margin:12px 0 28px;width:100%;max-width:720px}
+table.qdetail td.sc,table.qdetail th:last-child{text-align:right}
 .qdetail th{text-align:left;color:var(--faint);font:10.5px ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase;padding:6px 10px;border-bottom:1px solid var(--line)}
 .qdetail td{padding:7px 10px;color:var(--dim);border-bottom:1px solid #131c2b;font-size:13.5px}
 .qdetail td.sc{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -2683,7 +2776,7 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qdetail td.ans em{color:var(--tx)}
 .qdetail .noneed{color:#3d4c63}
 .why{color:var(--dim);font-size:12.5px;margin-top:6px;border-left:2px solid #3a4f70;padding-left:8px}
-.whytag{display:inline-block;font:10px ui-monospace,monospace;letter-spacing:.1em;color:#7d93b4;border:1px solid #2d3f5b;padding:1px 5px;margin-right:8px;vertical-align:1px}
+.whytag{display:inline-block;font:10px ui-monospace,monospace;letter-spacing:.1em;color:#7d93b4;border:0;border-bottom:1px solid #3a4f70;padding:0 1px;margin-right:9px;vertical-align:1px}
 .agentcols{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:14px}
 .agentcols ul{margin:6px 0 16px;padding-left:18px;line-height:1.7;font-size:14px}
 .agentcols code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13px ui-monospace,monospace;color:#ffd9a0}
@@ -2709,35 +2802,59 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
   .quizrow{flex-wrap:wrap}
 }
 .overdue{color:#e5636a;font-size:12px}
-.gate{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:16px 18px;margin-top:10px}
+.gate{border:0;border-left:2px solid var(--gold);background:var(--panel);padding:18px 22px;margin-top:10px}
 .gate .btnprimary{display:inline-block;margin-bottom:8px}
 .gate .note{display:block}
 .qnav[hidden]{display:none}
-.qnav{display:flex;gap:6px;margin:14px 0 16px;flex-wrap:wrap}
-.qchip{border:1px solid var(--line);background:var(--panel);padding:5px 10px;font-size:12px;font-family:ui-monospace,monospace;cursor:pointer;color:var(--dim)}
-.qchip:hover{border-color:#4a6a94;color:var(--tx)}
-.qchip.done{border-color:#4a6a94;color:var(--tx);background:#16222f}
+.qnav{display:flex;gap:4px;margin:20px 0 6px;flex-wrap:wrap}
+.qchip{border:0;border-bottom:2px solid transparent;background:transparent;padding:6px 8px;font-size:11.5px;font-family:ui-monospace,monospace;cursor:pointer;color:var(--dim)}
+.qchip:hover{color:var(--tx)}
+.qchip.done{border-bottom-color:var(--gold);color:var(--tx);background:transparent}
 #quiztime{font-variant-numeric:tabular-nums}
+.rail{position:sticky;top:14px;border-right:1px solid var(--line);min-height:64vh;padding:24px 0 20px;display:flex;flex-direction:column}
+.rail a{display:block;padding:10px 20px;color:var(--dim);font-size:13.5px;border-left:2px solid transparent}
+.rail a:hover{color:var(--tx);text-decoration:none;background:rgba(255,255,255,.025)}
+.rail a.on{color:#fff;border-left-color:var(--gold);background:rgba(255,180,58,.10)}
+.ric{font:10px ui-monospace,monospace;letter-spacing:.1em;opacity:.6}
+main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;align-items:start;max-width:1180px}
+.content{min-width:0}
+.modrow{border-top:1px solid var(--line);padding:18px 0 6px;margin-top:14px}
+.modrow:first-of-type{border-top:0;margin-top:6px}
+.modt{font-size:16.5px;font-weight:650;color:#eef4ff}
+.modt:hover{text-decoration:underline;text-underline-offset:3px}
+.modc{display:block;font:11px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin:3px 0 10px}
+.modi{display:flex;align-items:baseline;gap:14px;padding:8px 0 8px 14px;border-left:1px solid var(--line);margin:0 0 2px}
+.modi:hover{background:rgba(255,255,255,.02)}
+.mtype{font:10px ui-monospace,monospace;letter-spacing:.12em;color:#7e91ab;min-width:98px}
+.modi a{color:var(--tx);font-size:14px}
+.mstat{margin-left:auto;font:12px ui-monospace,monospace;color:#9db2d0;font-variant-numeric:tabular-nums}
+.mstat.zero{color:var(--red)}
+.limitnote{color:var(--gold2);font-size:13px;border-left:2px solid var(--gold2);padding:6px 12px;margin:18px 0 4px}
+.mstat.done{color:var(--grn)}.mstat.pend{color:var(--gold2)}
+@media (max-width:800px){main.hasrail{grid-template-columns:1fr;gap:0}
+  .rail{position:static;flex-direction:row;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:0 4px;margin-bottom:18px}
+  .rail a{border-left:0;border-bottom:2px solid transparent;padding:10px 14px}
+  .rail a.on{border-left:0;border-bottom-color:var(--gold)}}
 .lchip{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);border:1px solid var(--line);padding:3px 9px}
 .lchip.onsky{border-color:rgba(200,216,238,.28);color:#b9c8df}
 .scnum{color:var(--faint);font:12px ui-monospace,monospace;margin-left:8px}
 .ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:#a9b8cf}
-iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;border-radius:3px;}
+iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;}
 form.upload label{display:block;margin:10px 0;color:var(--dim);font-size:13.5px}
-input[type=text],input[type=password],input[type=number],input[type=file]{background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:8px 10px;border-radius:3px;font:inherit;}
+input[type=text],input[type=password],input[type=number],input[type=file]{background:#101a2c;border:1px solid var(--line2);color:var(--tx);padding:8px 10px;font:inherit;}
 input[type=number]{width:180px}
-.dropzone{border:1px dashed var(--line2);border-radius:3px;background:var(--panel);padding:22px;margin:14px 0}
+.dropzone{border:1px dashed var(--line2);background:var(--panel);padding:22px;margin:14px 0}
 .dropzone.over{border-color:var(--gold);background:#12100a}
 .scnumg{color:var(--grn);font-variant-numeric:tabular-nums}
 .loginbox h1{margin:0 0 4px}
 .loginbox label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px}
 .loginbox input{width:100%;margin:0}
-.loginbox{max-width:380px;border:1px solid var(--line);background:var(--panel);border-radius:3px;padding:22px 24px;margin:40px auto;}
+.loginbox{max-width:380px;border:0;border-left:2px solid var(--gold);background:var(--panel);padding:24px 26px;margin:40px auto;}
 .mastery{width:100%;border-collapse:collapse;max-width:420px}
 .mastery td{padding:8px 6px;border-bottom:1px solid #131c2b;font-size:13.5px;vertical-align:middle}
 .mastery .mname{color:var(--tx)}
 .mastery .mscore{text-align:right;font:12px ui-monospace,monospace;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
-.mbar{height:10px;background:#0d1626;border:1px solid var(--line);border-radius:2px;position:relative}
+.mbar{height:10px;background:#0d1626;border:1px solid var(--line);position:relative}
 .mbar i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#1d7a52,#43d18c);}
 .takeaway{border:1px solid var(--line);border-left:2px solid var(--grn);background:var(--panel);padding:12px 16px;margin:18px 0 26px;font-size:13.5px;color:var(--dim)}
 .takeaway strong{color:var(--tx)}
@@ -2776,7 +2893,7 @@ main{margin-top:-12px;position:relative;z-index:2;}
 .group-label{font-size:10px;letter-spacing:.22em;text-transform:uppercase;color:#46586f;margin:12px 0 4px;}
 .nowmark{display:flex;align-items:center;gap:10px;margin:14px 0 8px;color:#f5c563;font-size:11px;letter-spacing:.3em;}
 .nowmark:before,.nowmark:after{content:"";height:1px;flex:1}.nowmark:before{background:linear-gradient(90deg,rgba(245,197,99,.15),#f5c563)}.nowmark:after{background:linear-gradient(90deg,#f5c563,rgba(245,197,99,.15))}
-.entry{border:1px solid rgba(70,96,138,.22);border-left:2px solid rgba(110,140,190,.35);background:rgba(24,36,58,.30);padding:9px 12px;margin:6px 0;}
+.entry{border:0;border-left:2px solid rgba(110,140,190,.35);background:transparent;padding:9px 12px;margin:10px 0;}
 .entry.next{border-left-color:#f5c563;background:rgba(34,46,72,.38)}.entry .item{color:#dbe7f7;font-weight:600;text-decoration:none;margin-right:8px;}
 .entry .item:hover{text-decoration:underline}.feed .meta{color:#687992;font-size:12.5px}
 .scroll-hint{color:#46586f;font-size:11px;margin-top:8px;letter-spacing:.08em}
@@ -3023,6 +3140,32 @@ fn module_title(snap: &Snapshot, dir: &str) -> String {
 }
 
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
+    let navkey = body
+        .find("<i data-nk=")
+        .map(|i| {
+            let rest = &body[i + 11..];
+            match rest.find('>').map(|j| &rest[..j]) { Some(k) => k.trim().to_string(), None => String::new() }
+        })
+        .unwrap_or_default();
+    let rail_links = if body.starts_with("</main>") || student.is_none() {
+        String::new()
+    } else {
+        let link = |href: &str, key: &str, glyph: &str, label: &str| -> String {
+            let on = if navkey == key { " class=on" } else { "" };
+            format!(
+                "<a{on} href=\"{href}\"><span class=ric>{glyph}</span>{label}</a>",
+                on = on,
+                href = href,
+                glyph = glyph,
+                label = label
+            )
+        };
+        link("/", "home", "", "Home")
+            + &link("/modules", "modules", "", "Modules")
+            + &link("/radar", "grades", "", "Grades")
+            + &link("/agent", "agent", "", "Console")
+    };
+    let main_open = if rail_links.is_empty() { "<main>".to_string() } else { "<main class=hasrail>".to_string() };
     let nav = if body.starts_with("</main>") {
         String::new() // dashboard: sky is the top of the page; no nav band
     } else {
@@ -3045,10 +3188,11 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     }
     };
     format!(
-        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{}</style></head><body>{}<main>{}</main></body></html>",
+        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{}</style></head><body>{}{}{}</main></body></html>",
         esc(title),
         SHELL_CSS,
         nav,
-        body
+        main_open,
+        if rail_links.is_empty() { body.to_string() } else { format!("<aside class=rail>{}</aside><div class=content>{}</div>", rail_links, body) }
     )
 }
