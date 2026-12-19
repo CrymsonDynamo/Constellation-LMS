@@ -2058,7 +2058,7 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;ba
 nav{display:flex;gap:16px;align-items:center;padding:10px 26px;background:transparent;}
 .signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
 nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
-nav form{margin-left:auto}main{max-width:1020px;margin:22px auto;padding:0 22px;}
+nav form{margin-left:auto}main{max-width:1020px;margin:22px auto;padding:26px 22px 48px;}
 a{color:#8fc4f0}h1{color:#f1f5f9}
 .badge{background:#182338;border:1px solid #24344f;border-radius:4px;padding:1px 7px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8ea6c4;margin-right:6px;}
 .chip{background:#141f33;border:1px solid #223048;border-radius:4px;padding:1px 7px;font-size:11.5px;color:#7f92ad;margin-right:6px;}
@@ -2085,7 +2085,7 @@ form label{display:block;margin:10px 0}input{background:#131d30;border:1px solid
 button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:700;padding:7px 15px;cursor:pointer;letter-spacing:.04em;}
 /* dashboard: night sky + constellation */
 .sky{position:relative;overflow:hidden;width:100%;box-sizing:border-box;min-height:520px;background:radial-gradient(125% 95% at 50% 40%,rgba(0,0,0,0) 48%,rgba(0,0,0,0.60) 100%),radial-gradient(38% 16% at 16% 22%,rgba(122,152,228,0.035) 0%,rgba(0,0,0,0) 70%),radial-gradient(30% 13% at 74% 12%,rgba(150,130,210,0.03) 0%,rgba(0,0,0,0) 70%),linear-gradient(112deg,rgba(0,0,0,0) 32%,rgba(168,192,248,0.045) 44%,rgba(196,212,255,0.06) 50%,rgba(126,156,222,0.03) 57%,rgba(0,0,0,0) 68%),radial-gradient(46% 20% at 22% 58%,rgba(250,152,62,0.20) 0%,rgba(190,102,52,0.09) 34%,rgba(0,0,0,0) 66%),radial-gradient(38% 16% at 76% 64%,rgba(236,132,58,0.15) 0%,rgba(154,84,46,0.06) 32%,rgba(0,0,0,0) 62%),radial-gradient(78% 13% at 50% 68%,rgba(244,142,60,0.10) 0%,rgba(120,70,40,0.04) 40%,rgba(0,0,0,0) 70%),linear-gradient(180deg,#000000 0%,#02040c 38%,#050b16 64%,#081120 86%,#0a1624 100%);padding:20px 0 0;}
-.forest{position:absolute;left:0;right:0;bottom:0;width:100%;height:265px;display:block;z-index:3;}
+.forest{position:absolute;left:0;right:0;bottom:0;width:100%;height:222px;display:block;z-index:3;}
 .forest svg{display:block;width:100%;height:100%;}
 .grain{position:absolute;inset:0;z-index:2;pointer-events:none;opacity:.055;mix-blend-mode:screen;background-image:url('data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27160%27 height=%27160%27><filter id=%27n%27><feTurbulence type=%27fractalNoise%27 baseFrequency=%271.15%27 numOctaves=%273%27 stitchTiles=%27stitch%27/><feComponentTransfer><feFuncR type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncG type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncB type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/></feComponentTransfer></filter><rect width=%27160%27 height=%27160%27 filter=%27url(%23n)%27/></svg>');}
 
@@ -2107,7 +2107,7 @@ main{margin-top:-12px;position:relative;z-index:2;}
   .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
   .entry.litlink{border-left-color:#8fc4f0;background:rgba(30,52,84,.5);box-shadow:inset 0 0 0 1px #2c3f63}
   .empty-map{position:relative;z-index:2;color:#6c7f9c;padding:10px 26px 0}
-.dashgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start;margin-top:12px;}
+.dashgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start;margin-top:22px;}
 .sec-label{font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#5f7599;border-bottom:1px solid #1c2740;padding-bottom:6px;margin-bottom:10px;}
 .feed{max-height:330px;overflow-y:auto;scrollbar-color:#24314a #0e1526;scrollbar-width:thin;padding-right:6px;}
 .group-label{font-size:10px;letter-spacing:.22em;text-transform:uppercase;color:#46586f;margin:12px 0 4px;}
@@ -2200,7 +2200,7 @@ var far='M 0 '+H+' L 0 112 ';
 for(var x=0;x<W;x+=150){var hy=104+rnd()*26,hy2=104+rnd()*26;
   far+='Q '+(x+75).toFixed(1)+' '+hy.toFixed(1)+' '+(x+150).toFixed(1)+' '+hy2.toFixed(1)+' ';}
 far+='L '+W+' '+H+' Z';
-        forest.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><defs><linearGradient id="haze" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="rgba(96,128,190,0)"/><stop offset="0.28" stop-color="rgba(96,128,190,0.11)"/><stop offset="0.62" stop-color="rgba(96,128,190,0)"/></linearGradient><linearGradient id="warmg" x1="0" y1="0" x2="0" y2="1"><stop offset="0.12" stop-color="rgba(255,132,46,0)"/><stop offset="0.80" stop-color="rgba(255,130,46,0.05)"/><stop offset="1" stop-color="rgba(255,124,40,0.10)"/></linearGradient></defs><rect width="'+W+'" height="'+H+'" fill="url(#warmg)"/><path d="'+far+'" fill="#000000"/><path d="'+row(118,18,48)+'" fill="#000000"/><path d="'+row(140,42,85)+'" fill="#000000"/><path d="'+row(158,60,108)+'" fill="#000000"/><path d="'+row(176,88,140)+'" fill="#000"/><rect x="0" y="180" width="'+W+'" height="30" fill="#000"/><path d="'+scrub(181)+'" fill="#000"/><rect x="0" y="150" width="'+W+'" height="60" fill="#000"/><path d="'+ferns(179)+'" fill="#000"/><path d="'+ferns(189)+'" fill="#000"/></svg>';
+        forest.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><defs><linearGradient id="haze" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="rgba(96,128,190,0)"/><stop offset="0.28" stop-color="rgba(96,128,190,0.11)"/><stop offset="0.62" stop-color="rgba(96,128,190,0)"/></linearGradient><linearGradient id="warmg" x1="0" y1="0" x2="0" y2="1"><stop offset="0.12" stop-color="rgba(255,132,46,0)"/><stop offset="0.80" stop-color="rgba(255,130,46,0.05)"/><stop offset="1" stop-color="rgba(255,124,40,0.10)"/></linearGradient></defs><rect width="'+W+'" height="'+H+'" fill="url(#warmg)"/><path d="'+far+'" fill="#000000"/><path d="'+row(118,18,48)+'" fill="#000000"/><path d="'+row(140,42,85)+'" fill="#000000"/><path d="'+row(158,60,108)+'" fill="#000000"/><path d="'+row(176,88,140)+'" fill="#000"/><rect x="0" y="180" width="'+W+'" height="30" fill="#000"/><path d="'+scrub(181)+'" fill="#000"/><rect x="0" y="162" width="'+W+'" height="48" fill="#000"/><path d="'+ferns(179)+'" fill="#000"/><path d="'+ferns(189)+'" fill="#000"/></svg>';
   }
   var wrap=document.getElementById('shooters');
   var sched=null,active=0;
