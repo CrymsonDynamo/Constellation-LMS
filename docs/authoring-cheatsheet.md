@@ -101,6 +101,17 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+## Machine-readable views (for agents)
+
+- `GET /m/{module}/quiz/{stem}/spec` → compact JSON: question list (kind, prompt,
+  options, max, auto_graded), attempt policy (limit/used/left, time_limit_min,
+  reveal state) and full attempt history with durations + time-limit flags.
+- `GET /me/progress` → learner summary: best quiz scores, latest submission
+  status per assignment, completed interactives, bridge lab grades.
+
+Both are cookie-scoped to the current learner session — parse JSON instead of
+scraping HTML.
+
 ## Sessions are agent-owned
 
 Constellation has no human accounts and no social surfaces (no boards, no chat).

@@ -195,6 +195,8 @@ fn main() -> anyhow::Result<()> {
         .route("/sites/{name}/{*rest}", get(site_host))
         .route("/bridge/{dir}/{*rest}", get(bridge_asset))
         .route("/api/bridge/{dir}", post(api_bridge))
+        .route("/m/{dir}/quiz/{stem}/spec", get(quiz_spec))
+        .route("/me/progress", get(me_progress))
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state);
 
@@ -949,6 +951,124 @@ fn grade(q: &Question, sub: Option<&String>) -> (f64, JValue) {
         }
         QuestionKind::Text => (0.0, stored), // scored by the reviewing agent via the queue
     }
+}
+
+async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
+    let Some((sid, _)) = student_of(&st, &jar) else {
+        return (axum::http::StatusCode::UNAUTHORIZED, "no session").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    let cfg = snap.outcome.config.as_ref().unwrap();
+    let Some((_, quiz, _)) = find_quiz(&snap, &dir, &stem) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such quiz").into_response();
+    };
+    let limit = quiz.attempts.or(cfg.features.attempts).unwrap_or(0);
+    let show_answers = reveal_open(&quiz, cfg.features.reveal_answers.as_deref(), limit > 0);
+    let questions: Vec<JValue> = quiz
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| serde_json::json!({
+            "index": i,
+            "kind": format!("{:?}", q.kind).to_lowercase(),
+            "prompt": q.prompt,
+            "options": q.options,
+            "max": q.max.unwrap_or(1.0),
+            "auto_graded": !matches!(q.kind, QuestionKind::Text),
+        }))
+        .collect();
+    let (attempts, used) = {
+        let db = st.0.db.lock().unwrap();
+        let used: u32 = db
+            .query_row("SELECT COUNT(*) FROM quiz_attempts WHERE quiz_id=?1 AND student_id=?2", rusqlite::params![quiz.id, sid], |r| r.get(0))
+            .unwrap_or(0);
+        let mut s = db
+            .prepare("SELECT attempt_no, score, auto_max, submitted_at, duration_seconds, CAST(COALESCE(flagged,0) AS INTEGER) FROM quiz_attempts WHERE quiz_id=?1 AND student_id=?2 ORDER BY id DESC")
+            .unwrap();
+        let attempts: Vec<JValue> = s
+            .query_map(rusqlite::params![quiz.id, sid], |r| {
+                Ok(serde_json::json!({
+                    "attempt": r.get::<_, i64>(0)?,
+                    "score": r.get::<_, f64>(1)?,
+                    "auto_max": r.get::<_, f64>(2)?,
+                    "submitted_at": r.get::<_, i64>(3)?,
+                    "submitted_label": fmt_epoch(r.get::<_, i64>(3)?),
+                    "duration_seconds": r.get::<_, Option<f64>>(4)?,
+                    "flagged_over_time": r.get::<_, i64>(5)? == 1,
+                }))
+            })
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        (attempts, used)
+    };
+    let body = serde_json::json!({
+        "quiz": quiz.id,
+        "title": format!("{} quiz", humanize_slug(&quiz.id)),
+        "module": dir,
+        "time_limit_min": quiz.time_limit_min,
+        "attempts_allowed": limit,
+        "attempts_used": used,
+        "attempts_left": if limit > 0 { (limit as i64 - used as i64).max(0) } else { -1 },
+        "reveal_answers": show_answers,
+        "questions": questions,
+        "history": attempts,
+    });
+    axum::Json(body).into_response()
+}
+
+async fn me_progress(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let Some((sid, _)) = student_of(&st, &jar) else {
+        return (axum::http::StatusCode::UNAUTHORIZED, "no session").into_response();
+    };
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    let out = {
+        let db = st.0.db.lock().unwrap();
+        let _ = &snap;
+        let quizzes: Vec<(String, String, Option<f64>)> = {
+            let mut s = db
+                .prepare("SELECT quiz_id, student_id, MAX(score) FROM quiz_attempts WHERE student_id=?1 GROUP BY quiz_id")
+                .unwrap();
+            s.query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        let subs: Vec<(String, String, Option<f64>, Option<f64>)> = {
+            let mut s = db
+                .prepare("SELECT assignment_id, status, score, max FROM (SELECT assignment_id, status, score, max FROM submissions WHERE student_id=?1 ORDER BY id DESC) GROUP BY assignment_id")
+                .unwrap();
+            s.query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        let done: Vec<String> = {
+            let mut s = db
+                .prepare("SELECT DISTINCT dir || '/' || src FROM embed_completions WHERE student_id=?1")
+                .unwrap();
+            s.query_map([&sid], |r| r.get::<_, String>(0))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        let labs: Vec<JValue> = {
+            let mut s = db
+                .prepare("SELECT dir, src, SUM(score), SUM(max) FROM bridge_grades WHERE student_id=?1 GROUP BY dir, src")
+                .unwrap();
+            s.query_map([&sid], |r| Ok(serde_json::json!({"item": r.get::<_, String>(0)? + "/" + &r.get::<_, String>(1)?, "score": r.get::<_, f64>(2)?, "max": r.get::<_, f64>(3)?})))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        serde_json::json!({
+            "learner": sid,
+            "quizzes": quizzes.iter().map(|(q, _, best)| serde_json::json!({"quiz": q, "best_score": best})).collect::<Vec<_>>(),
+            "submissions": subs.iter().map(|(r, status, score, max)| serde_json::json!({"ref": r, "status": status, "score": score, "max": max})).collect::<Vec<_>>(),
+            "completed_interactives": done,
+            "bridge_lab_grades": labs,
+        })
+    };
+    axum::Json(out).into_response()
 }
 
 async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
