@@ -2053,7 +2053,7 @@ fn esc(s: &str) -> String {
 }
 
 const SHELL_CSS: &str = r###"
-body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0a0f18;color:#c6d3e4;}
+body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0a0f18 linear-gradient(180deg,#000000 0,#03060b 40px,#060a12 110px,#0a0f18 230px) no-repeat;background-attachment:fixed;color:#c6d3e4;}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
 nav{display:flex;gap:16px;align-items:center;padding:10px 26px;background:transparent;}
 .signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
@@ -2084,7 +2084,7 @@ button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:7
 .forest svg{display:block;width:100%;height:100%;}
 .grain{position:absolute;inset:0;z-index:2;pointer-events:none;opacity:.055;mix-blend-mode:screen;background-image:url('data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27160%27 height=%27160%27><filter id=%27n%27><feTurbulence type=%27fractalNoise%27 baseFrequency=%271.15%27 numOctaves=%273%27 stitchTiles=%27stitch%27/><feComponentTransfer><feFuncR type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncG type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncB type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/></feComponentTransfer></filter><rect width=%27160%27 height=%27160%27 filter=%27url(%23n)%27/></svg>');}
 
-main{margin-top:-12px;position:relative;z-index:2;background:linear-gradient(180deg,#000 0,#03060b 42px,#060a12 110px,#0a0f18 210px)}
+main{margin-top:-12px;position:relative;z-index:2;}
 .stars,.shooters{position:absolute;inset:0;pointer-events:none;}
 .stars i{position:absolute;background:#dfe9ff;border-radius:50%;animation-name:tw;animation-iteration-count:infinite;animation-direction:alternate;animation-timing-function:ease-in-out;}
 @keyframes tw{from{opacity:.05}to{opacity:.7}}
@@ -2125,12 +2125,12 @@ const CONSTELLATION_JS: &str = r###"<script>
       var r=Math.random(),col=r<0.84?'#e8effc':(r<0.91?'#cddcff':(r<0.96?'#ffe7cf':'#ffd9a8'));
       f.push('<i style="left:'+x.toFixed(2)+'%;top:'+y.toFixed(2)+'%;width:'+s+'px;height:'+s+'px;background:'+col+';opacity:'+o.toFixed(2)+a+'"></i>');}
     var i;
-    for(i=0;i<900;i++)st(Math.random()*100,Math.pow(Math.random(),0.85)*100,0.5,0.12+Math.random()*0.34,Math.random()<0.3);
-    for(i=0;i<560;i++)st(Math.random()*100,Math.pow(Math.random(),0.8)*100,0.7,0.18+Math.random()*0.38,Math.random()<0.35);
-    for(i=0;i<110;i++)st(Math.random()*100,Math.pow(Math.random(),0.7)*100,1.0,0.3+Math.random()*0.4,Math.random()<0.45);
-    for(i=0;i<16;i++)st(Math.random()*100,25+Math.random()*60,1.4,0.55+Math.random()*0.3,Math.random()<0.8);
-    for(i=0;i<220;i++)st(Math.random()*100,58+Math.random()*27,0.55,0.2+Math.random()*0.42,Math.random()<0.25);
-    for(var cl=0;cl<7;cl++){var cx=Math.random()*100,cy=25+Math.random()*50;
+    for(i=0;i<900;i++)st(Math.random()*100,(1-Math.pow(Math.random(),0.65))*100,0.5,0.16+Math.random()*0.40,Math.random()<0.3);
+    for(i=0;i<560;i++)st(Math.random()*100,(1-Math.pow(Math.random(),0.7))*100,0.7,0.24+Math.random()*0.44,Math.random()<0.35);
+    for(i=0;i<110;i++)st(Math.random()*100,(1-Math.pow(Math.random(),0.8))*100,1.0,0.4+Math.random()*0.45,Math.random()<0.45);
+    for(i=0;i<16;i++)st(Math.random()*100,3+Math.random()*50,1.4,0.65+Math.random()*0.3,Math.random()<0.8);
+    for(i=0;i<220;i++)st(Math.random()*100,4+Math.random()*34,0.55,0.26+Math.random()*0.48,Math.random()<0.25);
+    for(var cl=0;cl<7;cl++){var cx=Math.random()*100,cy=4+Math.random()*44;
       for(i=0;i<95;i++){var gx=cx+(Math.random()+Math.random()-1)*9,gy=cy+(Math.random()+Math.random()-1)*7;
         if(gx<0||gx>100||gy<0||gy>100)continue;
         st(gx,gy,Math.random()<0.8?0.5:0.8,0.1+Math.random()*0.4,Math.random()<0.5);}}
