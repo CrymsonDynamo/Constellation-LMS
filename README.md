@@ -36,6 +36,13 @@ docker compose -f deploy/docker-compose.yml up --build       # validate inside t
 > Desktop access under Settings → Resources → File sharing, or mount volumes from a
 > non-protected path.
 >
+> Single-student mode is the design, not a misconfiguration: `config/students.yaml` is
+> optional. The container *is* the learner's machine — every page and endpoint acts for
+> one implicit "guest" learner. The startup/validation warning
+> `config/students.yaml absent — single-student mode: one implicit 'guest' learner`
+> is informational in this mode;
+> it stays a warning (never an error) precisely so solo courses run untouched.
+>
 > iCloud note: if this repo lives in an iCloud-synced folder (Desktop/Documents), enable
 > "Download a copy" / disable "Optimize Mac Storage" — file provider "dataless"
 > placeholders can fail to fetch on read and break builds mid-session.

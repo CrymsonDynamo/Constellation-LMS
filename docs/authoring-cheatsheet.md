@@ -147,9 +147,12 @@ scraping HTML.
 
 Constellation has no login, no accounts, no cookies, and no social surfaces
 (no boards, no chat). The container *is* the learner's machine: one local
-learner, everywhere, automatically. The agent bridge (`/api/bridge/{dir}` with
-a Bearer agent token) is the write path — grades, reviews, lab state — and is
-the only credentialed surface in the system (agent-side, not student-side).
+learner (`guest`), everywhere, automatically — `students.yaml` is optional and
+its absence is a single-student-mode signal, not a misconfiguration (the
+validation warning about it is informational by design). The agent bridge
+(`/api/bridge/{dir}` with a Bearer agent token) is the write path — grades,
+reviews, lab state — and is the only credentialed surface in the system
+(agent-side, not student-side).
 
 
 ## Static sites hosted by the LMS (`::site`)

@@ -110,7 +110,7 @@ pub fn load_course(root: &Path) -> LoadOutcome {
         out.config_problems.push(Problem {
             file: "config/students.yaml".into(),
             severity: Severity::Warning,
-            message: "missing config/students.yaml (no students enrolled)".into(),
+            message: "config/students.yaml absent — single-student mode: one implicit 'guest' learner (informational, not a misconfiguration)".into(),
         });
     }
 
