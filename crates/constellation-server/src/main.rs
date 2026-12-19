@@ -2137,6 +2137,62 @@ async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
         ));
     }
     body.push_str("</table></div></div>");
+
+    // Canvas-style grade rollup: every graded item, one row each.
+    let rollup: Vec<(String, String, String, String)> = {
+        let db = st.0.db.lock().unwrap();
+        let mut rows: Vec<(String, String, String, String)> = Vec::new();
+        if let Ok(mut q) = db.prepare("SELECT quiz_id, COUNT(*), SUM(auto_max), MAX(score) FROM quiz_attempts WHERE student_id=?1 GROUP BY quiz_id") {
+            if let Ok(rs) = q.query_map([&sid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
+            }) {
+                for (id, n, mx, best) in rs.flatten() {
+                    rows.push((
+                        humanize_slug(&id),
+                        "quiz".into(),
+                        if best >= mx { "best".into() } else { format!("best of {}", n) },
+                        format!("{:.1}/{}", best, mx),
+                    ));
+                }
+            }
+        }
+        if let Ok(mut q) = db.prepare("SELECT assignment_id, status, score, max FROM (SELECT assignment_id, status, score, max FROM submissions WHERE student_id=?1 ORDER BY id DESC) GROUP BY assignment_id") {
+            if let Ok(rs) = q.query_map([&sid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?))
+            }) {
+                for (id, status, sc, mx) in rs.flatten() {
+                    let (tag, val) = match (sc, mx) {
+                        (Some(sc), Some(mx)) => ("graded".to_string(), format!("{:.1}/{}", sc, mx)),
+                        _ => (status, String::new()),
+                    };
+                    rows.push((humanize_slug(&id), "assignment".into(), tag, val));
+                }
+            }
+        }
+        if let Ok(mut q) = db.prepare("SELECT dir, src, SUM(score), SUM(max) FROM bridge_grades WHERE student_id=?1 GROUP BY dir, src") {
+            if let Ok(rs) = q.query_map([&sid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))
+            }) {
+                for (dir, src, sc, mx) in rs.flatten() {
+                    rows.push((format!("{} · {}", dir, src), "lab".into(), "bridge".into(), format!("{:.1}/{}", sc, mx)));
+                }
+            }
+        }
+        rows
+    };
+    if !rollup.is_empty() {
+        body.push_str("<h2>Grade rollup</h2><table class=qdetail style='max-width:760px'><tr><th>item</th><th>kind</th><th>standing</th><th style='text-align:right'>score</th></tr>");
+        for (item, kind, tag, val) in &rollup {
+            body.push_str(&format!(
+                "<tr><td>{}</td><td><span class=mtype>{}</span></td><td class=ans>{}</td><td class=sc>{}</td></tr>",
+                esc(item),
+                esc(kind),
+                esc(tag),
+                esc(val)
+            ));
+        }
+        body.push_str("</table>");
+    }
     body.push_str("<p class=note>Sources: graded quiz questions (per-question field labels, inherited included), bridge-graded interactives, agent-graded submissions, grade drop files (grades/*.json). Fields with no graded work sit at 0.</p>");
     Html(page_shell("Competency radar", Some(&name), &format!("<i data-nk=grades></i>{}", body))).into_response()
 }
