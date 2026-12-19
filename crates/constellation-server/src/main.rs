@@ -22,7 +22,7 @@ use axum::http::{header, HeaderMap};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use axum_extra::extract::cookie::CookieJar;
 use clap::Parser;
 use pulldown_cmark::{html, Options, Parser as MdParser};
 use rand::RngCore;
@@ -176,8 +176,6 @@ fn main() -> anyhow::Result<()> {
     }
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/login", get(login_page).post(login_post))
-        .route("/logout", post(logout))
         .route("/", get(dashboard))
         .route("/m/{dir}", get(module_page))
         .route("/m/{dir}/quiz/{stem}", get(quiz_show).post(quiz_submit))
@@ -195,7 +193,6 @@ fn main() -> anyhow::Result<()> {
         .route("/sites/{name}/{*rest}", get(site_host))
         .route("/bridge/{dir}/{*rest}", get(bridge_asset))
         .route("/api/bridge/{dir}", post(api_bridge))
-        .route("/switch/{id}", get(switch_learner))
         .route("/agent", get(agent_reference))
         .route("/spec", get(course_spec))
         .route("/modules", get(modules_page))
@@ -293,6 +290,7 @@ fn hash_password(pw: &str) -> String {
         .to_string()
 }
 
+#[allow(dead_code)]
 fn verify_password(pw: &str, stored: &str) -> bool {
     match PasswordHash::new(stored) {
         Ok(parsed) => Argon2::default()
@@ -302,18 +300,14 @@ fn verify_password(pw: &str, stored: &str) -> bool {
     }
 }
 
-fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
-    if AUTH_OPEN.load(Ordering::Relaxed) {
-        // Login off: default class identity, unless the agent declared a learner
-        // via GET /switch/{learner} (open-mode learner selection, no credentials).
-        if let Some(c) = jar.get("learner") {
-            let id = c.value().to_string();
-            if valid_learner_id(&id) {
-                return Some((id.clone(), id));
-            }
-        }
-        return Some(("guest".to_string(), "Class".to_string()));
-    }
+fn student_of(_st: &AppState, _jar: &CookieJar) -> Option<(String, String)> {
+    // Single local learner model: the container IS the student's machine.
+    // No login, no sessions, no cookies — every page acts for one learner.
+    Some(("guest".to_string(), "Class".to_string()))
+}
+
+#[allow(dead_code)]
+fn legacy_student_lookup(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
     let token = jar.get("sid")?.value().to_string();
     let db = st.0.db.lock().unwrap();
     db.query_row(
@@ -324,119 +318,22 @@ fn student_of(st: &AppState, jar: &CookieJar) -> Option<(String, String)> {
     .ok()
 }
 
-fn valid_learner_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 32
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-async fn switch_learner(State(st): State<AppState>, _jar: CookieJar, AxPath(id): AxPath<String>) -> Response {
-    if !AUTH_OPEN.load(Ordering::Relaxed) {
-        return (axum::http::StatusCode::FORBIDDEN, "this course requires access codes; use POST /login").into_response();
-    }
-    if !valid_learner_id(&id) {
-        return (axum::http::StatusCode::BAD_REQUEST, "invalid learner id").into_response();
-    }
-    let Some(snap) = maybe_reload(&st).await else {
-        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
-    };
-    if !snap.outcome.students.is_empty() && !snap.outcome.students.iter().any(|s| s.id == id) {
-        return (axum::http::StatusCode::NOT_FOUND, "unknown learner").into_response();
-    }
-    let jar = CookieJar::new().add(
-        Cookie::build(("learner", id)).path("/").http_only(true).same_site(SameSite::Lax).build(),
-    );
-    (jar, Redirect::to("/")).into_response()
-}
-
 async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response {
     let learner = student_of(&st, &jar).map(|(id, _)| id).unwrap_or_else(|| "—".into());
-    let open = AUTH_OPEN.load(Ordering::Relaxed);
+
     let body = format!(
-        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /spec</code> — whole-course map: modules, quizzes/assignments, competencies, feature flags, your best scores.</li>
+        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>No login, no accounts, no cookies: the container <em>is</em> the learner&rsquo;s machine — every page and endpoint acts for that one local learner.</li>         <li>Agents act on the learner&rsquo;s behalf through the bridge API below; there is no student-side authentication.</li></ul>         <h2>Read (JSON)</h2><ul>         <li><code>GET /spec</code> — whole-course map: modules, quizzes/assignments, competencies, feature flags, your best scores.</li>
          <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
         esc(&learner),
-        if open { "OPEN MODE" } else { "CREDENTIALED" },
-        if open { "This course is open mode: " } else { "This course requires access codes. " },
+        "LOCAL LEARNER",
         env!("CARGO_PKG_VERSION")
     );
     Html(page_shell("Agent reference", None, &format!("<i data-nk=agent></i>{}", body))).into_response()
 }
 
-async fn login_page() -> Response {
-    if AUTH_OPEN.load(Ordering::Relaxed) {
-        return Redirect::to("/").into_response();
-    }
-    let cred = if PIN_MODE.load(Ordering::Relaxed) { "Access code" } else { "Secret" };
-    Html(page_shell(
-        "Access",
-        None,
-        &format!("<div class=loginbox><h1>Access</h1><p class=note>Identify the learner this session acts for. Learners are agent-run; codes come from course config.</p><form method=post><label for=studentin>Learner id</label><input id=studentin name=student required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password required><button class=btnprimary type=submit>Open session</button></form></div>"),
-    )).into_response()
-}
-
-async fn login_post(State(st): State<AppState>, Form(fields): Form<HashMap<String, String>>) -> Response {
-    let id = fields.get("student").cloned().unwrap_or_default();
-    let pw = fields.get("password").cloned().unwrap_or_default();
-    if AUTH_OPEN.load(Ordering::Relaxed) {
-        return Redirect::to("/").into_response();
-    }
-    let pin_mode = PIN_MODE.load(Ordering::Relaxed);
-    let authenticated = if pin_mode {
-        // PINs are short-lived agent-chosen codes: compared against config, not hashed.
-        maybe_reload(&st).await.map_or(false, |snap| {
-            snap.outcome.students.iter().any(|s| s.id == id && s.pin.as_deref() == Some(pw.as_str()))
-        })
-    } else {
-        let stored: Option<String> = {
-            let db = st.0.db.lock().unwrap();
-            db.query_row("SELECT pw_hash FROM students WHERE id = ?1", [&id], |r| r.get(0)).ok()
-        };
-        stored.map_or(false, |hash| verify_password(&pw, &hash))
-    };
-    if authenticated {
-        let token: String = {
-            let mut rng = rand::thread_rng();
-            let mut buf = [0u8; 24];
-            rng.fill_bytes(&mut buf);
-            buf.iter().map(|b| format!("{b:02x}")).collect()
-        };
-        {
-            let db = st.0.db.lock().unwrap();
-            db.execute("INSERT INTO sessions(token, student_id) VALUES (?1, ?2)", rusqlite::params![token, id]).ok();
-        }
-        let jar = CookieJar::new().add(
-            Cookie::build(("sid", token))
-                .path("/")
-                .http_only(true)
-                .same_site(SameSite::Lax)
-                .build(),
-        );
-        return (jar, Redirect::to("/")).into_response();
-    }
-    let (bad, cred) = if pin_mode { ("wrong PIN", "PIN") } else { ("wrong password", "Password") };
-    Html(page_shell(
-        "Access",
-        None,
-        &format!("<div class=loginbox><p class=bad>Unknown learner or {bad}.</p><form method=post><label for=studentin>Learner id</label><input id=studentin name=student required><label for=pwdin>{cred}</label><input id=pwdin name=password type=password required><button class=btnprimary type=submit>Open session</button></form></div>"),
-    )).into_response()
-}
-
-async fn logout(State(st): State<AppState>, jar: CookieJar) -> Response {
-    if let Some(c) = jar.get("sid") {
-        let token = c.value().to_string();
-        let db = st.0.db.lock().unwrap();
-        db.execute("DELETE FROM sessions WHERE token = ?1", [token]).ok();
-    }
-    let jar = jar.remove(Cookie::from("sid"));
-    (jar, Redirect::to("/login")).into_response()
-}
-
-// ---------- dashboard ----------
-
 async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Html(page_shell("Course", Some(&name), "<p class=bad>Course files are currently invalid — an agent must fix them before anything is served.</p>")).into_response();
@@ -760,7 +657,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
 
 async fn module_page(State(st): State<AppState>, jar: CookieJar, AxPath(dir): AxPath<String>) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
@@ -1032,7 +929,7 @@ fn grade(q: &Question, sub: Option<&String>) -> (f64, JValue) {
 
 async fn modules_page(State(st): State<AppState>, jar: CookieJar) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
@@ -1207,7 +1104,7 @@ async fn course_spec(State(st): State<AppState>, jar: CookieJar) -> Response {
     let body = serde_json::json!({
         "course": cfg.course.id,
         "title": cfg.course.title,
-        "access": if AUTH_OPEN.load(Ordering::Relaxed) { "open" } else { "credentialed" },
+        "access": "none — single local learner",
         "learner": learner,
         "competency_fields": cfg.competency_fields,
         "features": {
@@ -1398,7 +1295,7 @@ async fn me_progress(State(st): State<AppState>, jar: CookieJar) -> Response {
 
 async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
@@ -1600,7 +1497,7 @@ upd();}})();</script>",
 
 async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, Form(answers): Form<HashMap<String, String>>) -> Response {
     let Some((sid, _)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
@@ -1799,7 +1696,7 @@ async fn asset(State(st): State<AppState>, AxPath((dir, rest)): AxPath<(String, 
 /// embedded element gets `constellation.user/complete/grade/review`.
 async fn bridge_asset(State(st): State<AppState>, jar: CookieJar, AxPath((dir, rest)): AxPath<(String, String)>) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let candidate = match resolve_asset(&st.0.root, &dir, &rest) {
         Some(c) => c,
@@ -2121,7 +2018,7 @@ fn radar_svg(axes: &[(String, f64)]) -> String {
 
 async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
@@ -2250,7 +2147,7 @@ fn find_assignment(snap: &Snapshot, dir: &str, stem: &str) -> Option<Assignment>
 
 async fn assignment_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, AxQuery(q): AxQuery<HashMap<String, String>>) -> Response {
     let Some((sid, name)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();
@@ -2353,7 +2250,7 @@ async fn upload_post(
     mut multipart: Multipart,
 ) -> Response {
     let Some((sid, _)) = student_of(&st, &jar) else {
-        return Redirect::to("/login").into_response();
+        return Redirect::to("/").into_response();
     };
     let Some(snap) = maybe_reload(&st).await else {
         return Redirect::to("/").into_response();

@@ -80,14 +80,14 @@ Omit `submission` → no upload. Omit `due` → no deadline (default).
 ## course.yaml essentials
 
 ```yaml
-features: {uploads: true, dashboard_order: due_date, login: off}
+features: {uploads: true, dashboard_order: due_date}
 late_policy: {allowed: true, penalty_per_day: 0.05}
 competency_fields: [{id: energy, label: "Energy"}]   # omit → no radar
 ```
 
-Access is agent-configurable: `login: off` (no wall, one implicit class identity),
-`login: pin` (student id + `pin:` from students.yaml), `login: password` (argon2-hashed
-`password:` — the default when students.yaml exists).
+There is no login or authentication: the container is the learner's own machine,
+so every page, endpoint, and grade acts for one local learner. `students.yaml`
+and `features.login` are legacy knobs and are ignored by the server.
 
 ## Bridge API (inside `::embed … bridge` iframes)
 
@@ -104,7 +104,6 @@ best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
 - `GET /spec` — entire course as JSON: module list with quiz/assignment stems, question counts, time limits, competencies, feature flags, plus your per-quiz best scores overlaid.
-- `GET /switch/{learner_id}` — open-mode learner selection for agents (no credentials); credentialed courses reply 403.
 - `GET /agent` — in-container reference page listing every endpoint above plus the bridge write API.
 
 ## Machine-readable views (for agents)
@@ -119,15 +118,14 @@ best scores show on the dashboard. Text answers queue in `review_queue` (kind
 Both are cookie-scoped to the current learner session — parse JSON instead of
 scraping HTML.
 
-## Sessions are agent-owned
+## No sessions, no accounts
 
-Constellation has no human accounts and no social surfaces (no boards, no chat).
-A browser session simply identifies *which learner* the acting agent is working
-for: `/login` takes a learner id + access code from `config/students.yaml`
-(`pin` or hashed `password`). Agents may switch learners by re-logging or by
-clearing the `sid` cookie; `POST /logout` remains available programmatically.
-The agent bridge (`/api/bridge/{dir}` with `Authorization: Bearer <agent token>`)
-is the write path — grades, reviews, lab state — and does not use cookies.
+Constellation has no login, no accounts, no cookies, and no social surfaces
+(no boards, no chat). The container *is* the learner's machine: one local
+learner, everywhere, automatically. The agent bridge (`/api/bridge/{dir}` with
+a Bearer agent token) is the write path — grades, reviews, lab state — and is
+the only credentialed surface in the system (agent-side, not student-side).
+
 
 ## Static sites hosted by the LMS (`::site`)
 
@@ -136,7 +134,6 @@ is the write path — grades, reviews, lab state — and does not use cookies.
 
 - `index.html` fallback for directories; any HTML/CSS/JS/images, relative links work.
 - Normal pages (not iframe-sandboxed) — agent-authored, agent-trusted code.
-- Behind the same student login as the rest of the course.
 - Use for assignment handouts, tool pages, mini web apps written in plain JS.
   Anything needing a real backend (Jupyter, solvers) stays a `::lab` sidecar.
 
