@@ -226,6 +226,12 @@ A past-due submission is graded with the penalty applied and a note appended to 
   is fine), embed with `::embed sims/x.html bridge`, report via `constellation.grade(...)`.
 - **Upload reviewed by agent** → assignment json with `submission.upload` + `review:"agent"`;
   agent grades via `POST /api/v1/submissions/{id}/grade`.
+- **Clean handoff to a new student (v0.2.41)** → `constellation reset --root <course>`:
+  removes `data/` (SQLite learner state) + `uploads/`, content never touched.
+  Stop the server first — a *running* server re-persists its in-memory state, so a
+  live wipe silently un-wipes itself. The CLI refuses when it spots a
+  `constellation-server` process on that root (`--force` to override; detection is
+  best-effort). Manual equivalent: stop → `rm -rf data uploads` → start.
 
 Anything not covered here: `schemas/` holds the strict contract; `constellation validate`
 reports exactly what is wrong, line by line.

@@ -35,6 +35,16 @@ enum Commands {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
+    /// Wipe learner state (data/ + uploads/) for a clean student handoff.
+    /// Course content is never touched. Stop the server first — a running
+    /// server re-persists its in-memory state, so a live wipe does not stick.
+    Reset {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Proceed even if a constellation-server seems to be running against this root
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() {
@@ -181,7 +191,60 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::Reset { root, force } => {
+            let root = match root.canonicalize() {
+                Ok(r) => r,
+                Err(_) => {
+                    eprintln!("reset: root does not exist: {}", root.display());
+                    std::process::exit(2);
+                }
+            };
+            // Guard against wiping a non-course directory by accident.
+            if !root.join("config").is_dir() && !root.join("courses").is_dir() {
+                eprintln!("reset: {} has no config/ or courses/ — refusing (is this a course root?)", root.display());
+                std::process::exit(2);
+            }
+            // A running server re-persists its in-memory state on the next
+            // request, so a live wipe silently un-wipes itself.
+            if !force && server_running_at(&root) {
+                eprintln!(
+                    "reset: a constellation-server appears to be running against this root — stop it first, then re-run (or pass --force if you know better)."
+                );
+                std::process::exit(1);
+            }
+            for d in ["data", "uploads"] {
+                let p = root.join(d);
+                if p.is_dir() {
+                    match fs::remove_dir_all(&p) {
+                        Ok(()) => println!("reset: removed {d}/"),
+                        Err(e) => {
+                            eprintln!("reset: failed to remove {}: {e}", p.display());
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    println!("reset: {d}/ absent (nothing to do)");
+                }
+            }
+            println!("reset: learner state cleared for {} — content untouched", root.display());
+        }
     }
+}
+
+/// Best-effort: does a constellation-server process reference this root?
+/// (pgrep scan; servers launched through wrappers or with relative --root
+/// may slip through — that's why --force exists.)
+fn server_running_at(root: &Path) -> bool {
+    let Ok(out) = std::process::Command::new("pgrep").args(["-fl", "constellation-server"]).output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false; // pgrep exit 1 = no matches
+    }
+    let root_s = root.to_string_lossy();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line.contains("constellation-server") && line.contains(root_s.as_ref()))
 }
 
 fn next_index(dir: &Path, prefix: &str) -> u32 {
