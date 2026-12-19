@@ -2071,6 +2071,7 @@ nav{display:flex;gap:16px;align-items:center;padding:8px 26px;background:transpa
 .signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
 nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
 nav form{margin-left:auto}main{max-width:1020px;margin:22px auto;padding:26px 22px 48px;}
+main:empty{display:none}
 a{color:#8fc4f0}h1{color:#f1f5f9}
 .badge{background:#182338;border:1px solid #24344f;border-radius:4px;padding:1px 7px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8ea6c4;margin-right:6px;}
 .chip{background:#141f33;border:1px solid #223048;border-radius:4px;padding:1px 7px;font-size:11.5px;color:#7f92ad;margin-right:6px;}
