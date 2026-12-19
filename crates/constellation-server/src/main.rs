@@ -1243,7 +1243,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     String::new()
                 };
                 let ans_cols = if show_answers {
-                    format!("<td class=ans>{}</td><td class=ans>{}</td>",
+                    format!("<td class=\"ans yours\">{}</td><td class=\"ans corr\">{}</td>",
                         answer_display(&kind, yours_val.as_ref(), &options),
                         answer_display(&kind, qdef.and_then(|q| q.answer.as_ref()), &options))
                 } else { String::new() };
@@ -1254,7 +1254,7 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
                     let word = if s >= max - 1e-9 { "<span class=ok>correct</span>" } else { "<span class=wrong>incorrect</span>" };
                     format!("{} <span class=scnum>{:.1}/{:.1}</span>", word, s, max)
                 };
-                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}{}</td>{}<td class=sc>{}</td></tr>", qi + 1, label, why, ans_cols, res));
+                attempts_html.push_str(&format!("<tr><td><span class=qnum>Q{}</span></td><td>{}{}</td>{}<td class=\"sc\">{}</td></tr>", qi + 1, label, why, ans_cols, res));
             }
             attempts_html.push_str("</table></details>");
         }
@@ -2588,6 +2588,26 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .agentcols ul{margin:6px 0 16px;padding-left:18px;line-height:1.7;font-size:14px}
 .agentcols code{background:#101a2c;border:1px solid #243349;padding:1px 6px;font:13px ui-monospace,monospace;color:#ffd9a0}
 @media (max-width:860px){.agentcols{grid-template-columns:1fr}}
+@media (max-width:700px){
+  main{padding:20px 14px 40px}
+  .qdetail tr:first-child{display:none}
+  .qdetail td.yours::before,.qdetail td.corr::before,.qdetail td.sc::before{
+    display:block;font:10.5px ui-monospace,monospace;letter-spacing:.1em;color:#9db2d0;margin-bottom:2px}
+  .qdetail td.yours::before{content:"YOUR ANSWER"}
+  .qdetail td.corr::before{content:"ANSWER KEY"}
+  .qdetail td.sc::before{content:"RESULT"}
+  .qdetail,.qdetail tbody,.qdetail tr{display:block;width:100%}
+  .qdetail tr{border-bottom:1px solid var(--line);padding:10px 0}
+  .qdetail td{display:block;padding:2px 0;max-width:none}
+  .qdetail td.sc{text-align:left}
+  .qdetail td.ans{max-width:none}
+  .mastery,.mastery tbody,.mastery tr{display:block;width:100%}
+  .mastery tr{padding:8px 0;border-bottom:1px solid var(--line)}
+  .mastery td{display:block;padding:2px 0}
+  .gate .btnprimary{width:100%}
+  .submitbar{flex-wrap:wrap;gap:10px}
+  .quizrow{flex-wrap:wrap}
+}
 .overdue{color:#e5636a;font-size:12px}
 .gate{border:1px solid var(--line);border-left:2px solid var(--gold);background:var(--panel);padding:16px 18px;margin-top:10px}
 .gate .btnprimary{display:inline-block;margin-bottom:8px}
