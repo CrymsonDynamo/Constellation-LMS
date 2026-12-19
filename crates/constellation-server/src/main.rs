@@ -155,6 +155,7 @@ fn main() -> anyhow::Result<()> {
         outcome.config.as_ref().and_then(|c| c.features.login.as_deref()),
         !outcome.students.is_empty(),
     );
+    set_course_name(outcome.config.as_ref());
     let initial = if report.error_count() == 0 {
         Some(Arc::new(Snapshot { outcome }))
     } else {
@@ -211,6 +212,7 @@ async fn maybe_reload(st: &AppState) -> Option<Arc<Snapshot>> {
             snap.outcome.config.as_ref().and_then(|c| c.features.login.as_deref()),
             !snap.outcome.students.is_empty(),
         );
+        set_course_name(snap.outcome.config.as_ref());
         // Sync grade drop files (grades/*.json) into the DB; id is the dedupe key.
         {
             let db = st.0.db.lock().unwrap();
@@ -243,6 +245,16 @@ async fn maybe_reload(st: &AppState) -> Option<Arc<Snapshot>> {
 
 // Access mode, refreshed with every snapshot: off | pin | password.
 static AUTH_OPEN: AtomicBool = AtomicBool::new(false);
+static COURSE_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn set_course_name(cfg: Option<&constellation_core::models::CourseConfig>) {
+    let n = cfg.map(|c| c.course.title.clone()).unwrap_or_else(|| "Class".to_string());
+    *COURSE_NAME.lock().unwrap() = n;
+}
+fn nav_title() -> String {
+    let n = COURSE_NAME.lock().unwrap();
+    if n.is_empty() { "Class".to_string() } else { n.clone() }
+}
 static PIN_MODE: AtomicBool = AtomicBool::new(false);
 
 fn login_mode_for(login: Option<&str>, has_students: bool) -> &'static str {
@@ -2055,7 +2067,7 @@ fn esc(s: &str) -> String {
 const SHELL_CSS: &str = r###"
 body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0a0f18 linear-gradient(180deg,#000000 0,#03060b 40px,#060a12 110px,#0a0f18 230px) no-repeat;background-attachment:fixed;color:#c6d3e4;}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
-nav{display:flex;gap:16px;align-items:center;padding:10px 26px;background:transparent;}
+nav{display:flex;gap:16px;align-items:center;padding:8px 26px;background:transparent;}
 .signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
 nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
 nav form{margin-left:auto}main{max-width:1020px;margin:22px auto;padding:26px 22px 48px;}
@@ -2311,15 +2323,12 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
         String::new() // dashboard: sky is the top of the page; no nav band
     } else {
     match student {
-        Some(name) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
-            "<nav><strong>{}</strong><span class=course>Constellation</span></nav>",
-            esc(name)
+        Some(_) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
+            "<nav><strong>{}</strong><form method=post action=/logout><button class=linkbtn>sign out</button></form></nav>",
+            esc(&nav_title())
         ),
-        Some(name) => format!(
-            "<nav><strong>{}</strong><span class=course>Constellation</span><form method=post action=/logout><button>Sign out</button></form></nav>",
-            esc(name)
-        ),
-        None => "<nav><span class=course>Constellation</span></nav>".to_string(),
+        Some(_) => format!("<nav><strong>{}</strong></nav>", esc(&nav_title())),
+        None => format!("<nav><strong>{}</strong></nav>", esc(&nav_title())),
     }
     };
     format!(
