@@ -89,6 +89,12 @@ fn main() -> anyhow::Result<()> {
            CREATE TABLE IF NOT EXISTS sessions(
              token TEXT PRIMARY KEY, student_id TEXT NOT NULL
            );
+           CREATE TABLE IF NOT EXISTS quiz_retakes(
+               quiz_id TEXT NOT NULL,
+               student_id TEXT NOT NULL,
+               extra INTEGER NOT NULL,
+               at INTEGER NOT NULL
+           );
            CREATE TABLE IF NOT EXISTS quiz_attempts(
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              quiz_id TEXT NOT NULL, student_id TEXT NOT NULL,
@@ -179,6 +185,7 @@ fn main() -> anyhow::Result<()> {
         .route("/", get(dashboard))
         .route("/m/{dir}", get(module_page))
         .route("/m/{dir}/quiz/{stem}", get(quiz_show).post(quiz_submit))
+        .route("/m/{dir}/quiz/{stem}/retake", post(quiz_retake))
         .route("/m/{dir}/assignment/{stem}", get(assignment_show).post(upload_post))
         .route("/radar", get(radar_page))
         .route("/api/v1/review-queue", get(api_review_queue))
@@ -298,6 +305,15 @@ fn verify_password(pw: &str, stored: &str) -> bool {
             .is_ok(),
         Err(_) => false,
     }
+}
+
+fn retake_credit(db: &rusqlite::Connection, quiz_id: &str, sid: &str) -> u32 {
+    db.query_row(
+        "SELECT COALESCE(SUM(extra),0) FROM quiz_retakes WHERE quiz_id=?1 AND student_id=?2",
+        rusqlite::params![quiz_id, sid],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
 }
 
 fn student_of(_st: &AppState, _jar: &CookieJar) -> Option<(String, String)> {
@@ -1314,7 +1330,8 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
             |r| r.get(0),
         )
         .unwrap_or(0);
-    let blocked = limit.is_some_and(|l| used >= l);
+    let extra_credit = retake_credit(&db, &quiz.id, &sid);
+    let blocked = limit.is_some_and(|l| used >= l + extra_credit);
 
     // Attempts, newest first; newest attempt gets the per-question detail.
     let mut attempts_html = String::new();
@@ -1390,7 +1407,9 @@ async fn quiz_show(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem
     let mut form = String::new();
     if blocked {
         form.push_str(&format!(
-            "<p class=limitnote>Attempt limit reached ({}). Your results stand.</p>",
+            "<div class=retakebar><form method=post action=\"/m/{}/quiz/{}/retake\"><button type=submit class=btnprimary>Retake — new attempt</button></form>\
+             <p class=limitnote>Attempt limit reached ({}). Your results stand; a retake adds one new attempt (max 3 per quiz).</p></div>",
+            esc(&dir), esc(&stem),
             limit.unwrap_or(0)
         ));
     } else {
@@ -1495,6 +1514,27 @@ upd();}})();</script>",
     Html(page_shell(&qname, Some(&name), &format!("<i data-nk=modules></i>{}", body))).into_response()
 }
 
+async fn quiz_retake(State(st): State<AppState>, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {
+    let Some(snap) = maybe_reload(&st).await else {
+        return Redirect::to("/").into_response();
+    };
+    let Some((_, quiz, _)) = find_quiz(&snap, &dir, &stem) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such quiz").into_response();
+    };
+    let sid = "guest";
+    let db = st.0.db.lock().unwrap();
+    let credit = retake_credit(&db, &quiz.id, sid);
+    if credit >= 3 {
+        return Redirect::to(&format!("/m/{}/quiz/{}", dir, stem)).into_response();
+    }
+    db.execute(
+        "INSERT INTO quiz_retakes(quiz_id, student_id, extra, at) VALUES (?1, ?2, 1, ?3)",
+        rusqlite::params![quiz.id, sid, now_ts()],
+    )
+    .ok();
+    Redirect::to(&format!("/m/{}/quiz/{}", dir, stem)).into_response()
+}
+
 async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>, Form(answers): Form<HashMap<String, String>>) -> Response {
     let Some((sid, _)) = student_of(&st, &jar) else {
         return Redirect::to("/").into_response();
@@ -1516,7 +1556,8 @@ async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, st
             |r| r.get(0),
         )
         .unwrap_or(0);
-    if limit.is_some_and(|l| used >= l) {
+    let extra_credit = retake_credit(&db, &quiz.id, &sid);
+    if limit.is_some_and(|l| used >= l + extra_credit) {
         return Redirect::to(&format!("/m/{}/quiz/{}", dir, stem)).into_response();
     }
 
@@ -2825,6 +2866,7 @@ main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;ali
 .modi a{color:var(--tx);font-size:14px}
 .mstat{margin-left:auto;font:12px ui-monospace,monospace;color:#9db2d0;font-variant-numeric:tabular-nums}
 .mstat.zero{color:var(--red)}
+.retakebar{margin:14px 0 4px}
 .limitnote{color:var(--gold2);font-size:13px;border-left:2px solid var(--gold2);padding:6px 12px;margin:18px 0 4px}
 .mstat.done{color:var(--grn)}.mstat.pend{color:var(--gold2)}
 @media (max-width:800px){main.hasrail{grid-template-columns:1fr;gap:0}
