@@ -585,10 +585,9 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     body.push_str(&format!(
         "<div class=sky-head><h1 class=coursetitle>{}</h1>{}</div>",
         esc(&cfg.course.title),
-        if AUTH_OPEN.load(Ordering::Relaxed) {
-            String::new()
-        } else {
-            String::new()
+        match student_of(&st, &jar) {
+            Some((_, n)) if !n.is_empty() && n != "Class" => format!("<span class=\"lchip onsky\">{}</span>", esc(&n)),
+            _ => String::new(),
         }
     ));
     body.push_str("<div id=constel></div>");
@@ -2619,6 +2618,7 @@ table.qdetail{border-collapse:collapse;margin:6px 0 18px;width:100%;max-width:68
 .qchip.done{border-color:#4a6a94;color:var(--tx);background:#16222f}
 #quiztime{font-variant-numeric:tabular-nums}
 .lchip{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);border:1px solid var(--line);padding:3px 9px}
+.lchip.onsky{border-color:rgba(200,216,238,.28);color:#b9c8df}
 .scnum{color:var(--faint);font:12px ui-monospace,monospace;margin-left:8px}
 .ok{color:var(--grn)}.wrong{color:var(--red)}.pending{color:#a9b8cf}
 iframe.embed{width:100%;height:340px;border:1px solid var(--line);background:#000;border-radius:3px;}
