@@ -114,3 +114,29 @@ fn catches_bad_config_and_unknown_json() {
     assert!(msgs.iter().any(|m| m.contains("unrecognized .json")), "{:?}", msgs);
     assert!(msgs.iter().any(|m| m.contains("stay inside the module")), "{:?}", msgs);
 }
+
+#[test]
+fn catches_bad_retakes_and_pass_if_any() {
+    let tmp = scratch("bad3");
+    fs::write(
+        tmp.join("courses/01-forces/quiz-1.json"),
+        r#"{"id":"quiz-1","retakes":"sometimes","questions":[
+            {"kind":"mcq","q":"knob?","options":["a","b"],"answer":0,"pass_if_any":[["x"]]},
+            {"kind":"text","q":"keywords?","max":4,"pass_if_any":[[],["ok"]]}
+        ]}"#,
+    )
+    .unwrap();
+
+    let outcome = load_course(&tmp);
+    let report = validate(&outcome, &tmp);
+    let msgs: Vec<String> = report
+        .problems
+        .iter()
+        .filter(|p| p.severity == Severity::Error)
+        .map(|p| p.message.clone())
+        .collect();
+
+    assert!(msgs.iter().any(|m| m.contains("retakes must be")), "{:?}", msgs);
+    assert!(msgs.iter().any(|m| m.contains("pass_if_any applies to text")), "{:?}", msgs);
+    assert!(msgs.iter().any(|m| m.contains("non-empty keywords")), "{:?}", msgs);
+}

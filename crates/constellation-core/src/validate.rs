@@ -451,6 +451,18 @@ fn validate_quiz(
                 }
             }
         }
+        if let Some(gs) = &q.pass_if_any {
+            if !matches!(q.kind, QuestionKind::Text) {
+                push(problems, name.clone(), Severity::Error, format!(
+                    "{}: pass_if_any applies to text questions only", label
+                ));
+            }
+            if gs.is_empty() || gs.iter().any(|g| g.is_empty() || g.iter().any(|k| k.trim().is_empty())) {
+                push(problems, name.clone(), Severity::Error, format!(
+                    "{}: pass_if_any needs at least one group of non-empty keywords", label
+                ));
+            }
+        }
         if q.max.map_or(false, |m| m <= 0.0) {
             push(problems, name.clone(), Severity::Error, format!("{}: max must be > 0", label));
         }

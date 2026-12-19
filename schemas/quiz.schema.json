@@ -69,6 +69,16 @@
               "auto"
             ]
           },
+          "pass_if_any": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "description": "v0.2.39 keyword-group auto-pass (text questions only): a group matches when ANY keyword appears case-insensitively; all groups matched = auto full credit, partial = provisional per-group credit + agent review"
+          },
           "fields": {
             "type": "array",
             "items": {

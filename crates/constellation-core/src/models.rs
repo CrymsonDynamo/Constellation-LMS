@@ -127,6 +127,12 @@ pub struct Question {
     pub max: Option<f64>,
     #[serde(default)]
     pub review: Option<String>,
+    /// v0.2.39 keyword-group auto-pass for text questions: list of groups; a
+    /// group matches when ANY of its keywords appears (case-insensitive).
+    /// All groups matched → auto full credit; partial → provisional per-group
+    /// credit, still queued for agent review.
+    #[serde(default)]
+    pub pass_if_any: Option<Vec<Vec<String>>>,
     #[serde(default)]
     pub fields: Option<Vec<String>>,
     /// Optional explanation shown in attempt review (paired with reveal_answers).

@@ -58,6 +58,10 @@ fn scratch(name: &str) -> PathBuf {
     q("agent", json!({"attempts": 1, "retakes": "agent"}));
     q("open", json!({"attempts": 1, "retakes": "open"}));
     q("never", json!({"attempts": 1, "reveal_answers": "never"}));
+    q("kw", json!({"attempts": 1, "questions": [
+        {"kind": "text", "q": "Explain the endpoint.", "max": 4.0,
+         "pass_if_any": [["titration", "endpoint"], ["pink", "color"]]}
+    ]}));
     root
 }
 
@@ -363,4 +367,61 @@ async fn spec_history_present_even_when_answers_never_revealed() {
     assert!(history[0].get("flagged_over_time").is_some());
     assert!(history[0].get("duration_seconds").is_some());
     assert_eq!(history[0]["score"], json!(1.0));
+}
+
+// ---------- v0.2.39: pass_if_any keyword-group auto-pass ----------
+
+async fn review_items(app: &axum::Router) -> Vec<JValue> {
+    let req = Request::builder()
+        .uri("/api/v1/review-queue?status=pending")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp).await["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn pass_if_any_full_match_is_auto_graded() {
+    let app = build_router(build_state(scratch("kw_full")).unwrap());
+    let resp = post_form(
+        &app,
+        "/m/lab1/quiz/quiz-kw",
+        "q0=At+the+titration+endpoint+the+solution+turned+pink",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-kw/spec").await;
+    assert_eq!(spec["history"][0]["score"], json!(4.0), "all groups matched -> full auto credit");
+
+    let items = review_items(&app).await;
+    assert!(
+        !items.iter().any(|it| it["ref"].as_str().unwrap_or("").starts_with("kw#")),
+        "full keyword coverage must not enter the review queue: {:?}",
+        items.iter().map(|i| &i["ref"]).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn pass_if_any_partial_match_keeps_agent_review() {
+    let app = build_router(build_state(scratch("kw_partial")).unwrap());
+    let resp = post_form(&app, "/m/lab1/quiz/quiz-kw", "q0=it+turned+pink").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    // 1 of 2 groups -> provisional 2.0/4.0, still queued for the agent.
+    let spec = get_json(&app, "/m/lab1/quiz/quiz-kw/spec").await;
+    assert_eq!(spec["history"][0]["score"], json!(2.0));
+
+    let items = review_items(&app).await;
+    let queued = items
+        .iter()
+        .find(|it| it["ref"].as_str().unwrap_or("").starts_with("kw#"));
+    assert!(queued.is_some(), "partial match stays in the review queue");
+    let payload = &queued.unwrap()["payload"];
+    assert_eq!(payload["groups_matched"], json!(1));
 }

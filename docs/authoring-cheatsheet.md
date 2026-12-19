@@ -73,6 +73,14 @@ Quiz behavior knobs (top-level, all optional):
 `reveal_answers` can also be set course-wide via `features: {reveal_answers: …}`
 in course.yaml; the quiz's own value wins.
 
+Per-question `pass_if_any` (v0.2.39, text questions): keyword groups
+`[["kw-a","kw-b"],["kw-c"],…]`. A group matches when ANY of its keywords
+appears in the answer (case-insensitive). All groups matched → auto full
+credit and the answer never enters the review queue; partial match →
+provisional per-group credit, still queued so the reviewing agent can
+override it with `POST /api/v1/review-queue/{id}/grade`. The review-queue
+payload carries `groups_matched` so the agent sees what the keywords caught.
+
 ## Minimal assignment JSON
 
 ```json

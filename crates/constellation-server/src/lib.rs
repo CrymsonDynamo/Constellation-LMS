@@ -368,7 +368,7 @@ async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response
 
     let body = format!(
         "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>No login, no accounts, no cookies: the container <em>is</em> the learner&rsquo;s machine — every page and endpoint acts for that one local learner.</li>         <li>Agents act on the learner&rsquo;s behalf through the bridge API below; there is no student-side authentication.</li></ul>         <h2>Read (JSON)</h2><ul>         <li><code>GET /spec</code> — whole-course map: modules, quizzes/assignments, competencies, feature flags, your best scores.</li>
-         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li><code>POST /m/{{module}}/assignment/{{stem}}</code> (or the dedicated <code>…/answer</code> URL): urlencoded <code>answer</code> field for mode=answer, multipart <code>file</code>(s) for mode=upload; rejections return the offending <code>field</code> and message in the body.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
+         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li><code>POST /m/{{module}}/assignment/{{stem}}</code> (or the dedicated <code>…/answer</code> URL): urlencoded <code>answer</code> field for mode=answer, multipart <code>file</code>(s) for mode=upload; rejections return the offending <code>field</code> and message in the body.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>retakes</code> (strict|agent|open), <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review, <code>pass_if_any</code> keyword groups auto-grade short answers.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
         esc(&learner),
         "LOCAL LEARNER",
         env!("CARGO_PKG_VERSION")
@@ -1731,21 +1731,51 @@ async fn quiz_submit(State(st): State<AppState>, jar: CookieJar, AxPath((dir, st
         let sub = answers.get(&format!("q{i}"));
 
         if matches!(q.kind, QuestionKind::Text) {
+            // v0.2.39 keyword-group auto-pass (pass_if_any): cuts agent review
+            // load on questions whose grading is keyword coverage. Full match is
+            // auto-graded outright; a partial match banks provisional
+            // per-group credit but stays queued so the reviewing agent can
+            // override via the normal review grade.
+            let (score_cell, needs_review, matched_groups, groups_total) = match q.pass_if_any.as_deref() {
+                Some(gs) if !gs.is_empty() => {
+                    let text = sub.map(|s| s.to_lowercase()).unwrap_or_default();
+                    let matched = gs
+                        .iter()
+                        .filter(|g| g.iter().any(|k| text.contains(&k.to_lowercase())))
+                        .count();
+                    let total = gs.len();
+                    let provisional = maxv * (matched as f64) / (total as f64);
+                    if matched == total {
+                        (Some(provisional), 0, matched, total)
+                    } else {
+                        (Some(provisional), 1, matched, total)
+                    }
+                }
+                _ => (None, 1, 0, 0),
+            };
             db.execute(
-                "INSERT INTO question_scores(attempt_id, q_index, qid, kind, answer_json, score, max, needs_review, fields_json) VALUES (?1, ?2, ?3, 'text', ?4, NULL, ?5, 1, ?6)",
-                rusqlite::params![attempt_id, i as i64, qid, json!(sub.cloned()).to_string(), maxv, fields_json],
+                "INSERT INTO question_scores(attempt_id, q_index, qid, kind, answer_json, score, max, needs_review, fields_json) VALUES (?1, ?2, ?3, 'text', ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![attempt_id, i as i64, qid, json!(sub.cloned()).to_string(), score_cell, maxv, needs_review, fields_json],
             )
             .ok();
-            db.execute(
-                "INSERT INTO review_queue(kind, student_id, ref_, payload_json, created_at) VALUES ('text_answer', ?1, ?2, ?3, ?4)",
-                rusqlite::params![
-                    sid,
-                    format!("{}#{}", quiz.id, qid),
-                    json!({ "q_index": i, "qid": qid, "prompt": q.prompt, "answer": sub.cloned(), "max": maxv, "fields": fields }).to_string(),
-                    now_ts()
-                ],
-            )
-            .ok();
+            if needs_review == 1 {
+                db.execute(
+                    "INSERT INTO review_queue(kind, student_id, ref_, payload_json, created_at) VALUES ('text_answer', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        sid,
+                        format!("{}#{}", quiz.id, qid),
+                        json!({ "q_index": i, "qid": qid, "prompt": q.prompt, "answer": sub.cloned(), "max": maxv, "fields": fields,
+                                "pass_if_any": q.pass_if_any,
+                                "groups_matched": if groups_total > 0 { Some(matched_groups) } else { None } }).to_string(),
+                        now_ts()
+                    ],
+                )
+                .ok();
+            }
+            if let Some(s) = score_cell {
+                total += s;
+                auto_max += maxv;
+            }
             continue;
         }
 
