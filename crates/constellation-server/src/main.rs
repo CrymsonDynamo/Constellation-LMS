@@ -598,7 +598,9 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         body.push_str("<p class=empty-map>The agent has not plotted the concept map yet — add <code>config/concepts.json</code>.</p>");
     }
     // ---------- lower grid: coursework feed (left) + radar (right) ----------
-    body.push_str("</section><main>");
+    body.push_str("</section><main class=hasrail><aside class=rail>");
+    body.push_str(&course_rail("home"));
+    body.push_str("</aside><div class=content>");
     body.push_str("<div class=dashgrid><section class=feedwrap>");
     body.push_str("<div class=sec-label>COURSEWORK</div>");
 
@@ -634,10 +636,10 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                     now_undated.push(entry(
                         "quiz",
                         &format!("/m/{}/quiz/{}", esc(&m.name), esc(stem)),
-                        &parsed.id,
+                        &humanize_slug(&parsed.id),
                         meta,
                         Some(&m.name),
-                    ).replace("<div class=entry>", &format!("<div class=\"entry\" data-item=\"{}\">", esc(&parsed.id))));
+                    ).replace("<div class=entry>", &format!("<div class=\"entry{}\" data-item=\"{}\">", esc(if scores.contains_key(&parsed.id) { " lit" } else { "" }), esc(&parsed.id))));
                 }
                 Item::Assignment { file, parsed: a } => {
                     let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&a.id);
@@ -730,7 +732,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     body.push_str("</section>");
 
     body.push_str("<aside class=radarcol>");
-    body.push_str("<div class=sec-label>COMPETENCY</div>");
+    body.push_str("<div class=sec-label>GRADES</div>");
     if !cfg.competency_fields.is_empty() {
         let axes = field_aggregates(&st, &snap, &sid);
         let svg = radar_svg(
@@ -744,7 +746,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     } else {
         body.push_str("<p class=note>No competency fields configured.</p>");
     }
-    body.push_str("</aside></div>");
+    body.push_str("</aside></div></div>");
 
     // ---------- dashboard script: sky + constellation + feed anchor ----------
     if let Some(pj) = &payload {
@@ -2943,14 +2945,15 @@ main{margin-top:-12px;position:relative;z-index:2;}
   .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
   .entry.litlink{border-left-color:#8fc4f0;background:rgba(30,52,84,.5);box-shadow:inset 0 0 0 1px #2c3f63}
   .empty-map{position:relative;z-index:2;color:#6c7f9c;padding:10px 26px 0}
-.dashgrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start;margin-top:22px;}
-.sec-label{font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#5f7599;border-bottom:1px solid #1c2740;padding-bottom:6px;margin-bottom:10px;}
+.dashgrid{display:grid;grid-template-columns:minmax(0,560px) minmax(300px,360px);gap:30px;align-items:start;margin-top:22px;}
+.sec-label{margin-top:0;font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#5f7599;border-bottom:1px solid #1c2740;padding-bottom:6px;margin-bottom:10px;}
 .feed{max-height:330px;overflow-y:auto;scrollbar-color:#24314a #0e1526;scrollbar-width:thin;padding-right:6px;}
 .group-label{font-size:10px;letter-spacing:.22em;text-transform:uppercase;color:#46586f;margin:12px 0 4px;}
 .nowmark{display:flex;align-items:center;gap:10px;margin:14px 0 8px;color:#f5c563;font-size:11px;letter-spacing:.3em;}
 .nowmark:before,.nowmark:after{content:"";height:1px;flex:1}.nowmark:before{background:linear-gradient(90deg,rgba(245,197,99,.15),#f5c563)}.nowmark:after{background:linear-gradient(90deg,#f5c563,rgba(245,197,99,.15))}
 .entry{border:0;border-left:2px solid rgba(110,140,190,.35);background:transparent;padding:9px 12px;margin:10px 0;}
-.entry.next{border-left-color:#f5c563;background:rgba(34,46,72,.38)}.entry .item{color:#dbe7f7;font-weight:600;text-decoration:none;margin-right:8px;}
+.entry.next{border-left-color:#f5c563;background:rgba(34,46,72,.38)}
+.entry.lit{border-left-color:#5d7fb0}.entry .item{color:#dbe7f7;font-weight:600;text-decoration:none;margin-right:8px;}
 .entry .item:hover{text-decoration:underline}.feed .meta{color:#687992;font-size:12.5px}
 .scroll-hint{color:#46586f;font-size:11px;margin-top:8px;letter-spacing:.08em}
 .radarcol{border:1px solid rgba(70,96,138,.22);background:rgba(20,30,50,.35);padding:14px 16px}.radarcol svg{width:100%;height:auto}
@@ -3195,6 +3198,17 @@ fn module_title(snap: &Snapshot, dir: &str) -> String {
     }).unwrap_or_else(|| dir.to_string())
 }
 
+fn course_rail(navkey: &str) -> String {
+    let link = |href: &str, key: &str, label: &str| -> String {
+        let on = if navkey == key { " class=on" } else { "" };
+        format!("<a{} href={}>{}</a>", on, href, label)
+    };
+    link("/", "home", "Home")
+        + &link("/modules", "modules", "Modules")
+        + &link("/radar", "grades", "Grades")
+        + &link("/agent", "agent", "Console")
+}
+
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let navkey = body
         .find("<i data-nk=")
@@ -3206,20 +3220,7 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
     let rail_links = if body.starts_with("</main>") || student.is_none() {
         String::new()
     } else {
-        let link = |href: &str, key: &str, glyph: &str, label: &str| -> String {
-            let on = if navkey == key { " class=on" } else { "" };
-            format!(
-                "<a{on} href=\"{href}\"><span class=ric>{glyph}</span>{label}</a>",
-                on = on,
-                href = href,
-                glyph = glyph,
-                label = label
-            )
-        };
-        link("/", "home", "", "Home")
-            + &link("/modules", "modules", "", "Modules")
-            + &link("/radar", "grades", "", "Grades")
-            + &link("/agent", "agent", "", "Console")
+        course_rail(&navkey)
     };
     let main_open = if rail_links.is_empty() { "<main>".to_string() } else { "<main class=hasrail>".to_string() };
     let nav = if body.starts_with("</main>") {
