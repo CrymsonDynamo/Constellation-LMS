@@ -197,6 +197,7 @@ fn main() -> anyhow::Result<()> {
         .route("/api/bridge/{dir}", post(api_bridge))
         .route("/switch/{id}", get(switch_learner))
         .route("/agent", get(agent_reference))
+        .route("/spec", get(course_spec))
         .route("/m/{dir}/quiz/{stem}/spec", get(quiz_spec))
         .route("/me/progress", get(me_progress))
         .route("/m/{dir}/assignment/{stem}/spec", get(assignment_spec))
@@ -351,7 +352,8 @@ async fn agent_reference(State(st): State<AppState>, jar: CookieJar) -> Response
     let learner = student_of(&st, &jar).map(|(id, _)| id).unwrap_or_else(|| "—".into());
     let open = AUTH_OPEN.load(Ordering::Relaxed);
     let body = format!(
-        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
+        "<h1>Agent reference</h1><div class=meta><span class=mchip>SESSION: {}</span><span class=mchip>{}</span></div>         <div class=agentcols><div><h2>Identity</h2><ul>         <li>{}<code>GET /switch/{{learner_id}}</code> — open-mode learner selection, no credentials.</li>         <li>Credentialed courses: <code>POST /login</code> (learner id + access code) sets an <code>sid</code> cookie; <code>POST /logout</code> clears it.</li>         <li>Sessions are agent-owned: one cookie per learner you act for.</li></ul>         <h2>Read (JSON, cookie-scoped)</h2><ul>         <li><code>GET /spec</code> — whole-course map: modules, quizzes/assignments, competencies, feature flags, your best scores.</li>
+         <li><code>GET /me/progress</code> — best quiz scores, submission statuses, completed interactives, lab grades.</li>         <li><code>GET /m/{{module}}/quiz/{{stem}}/spec</code> — questions, attempt policy, attempt history.</li>         <li><code>GET /m/{{module}}/assignment/{{stem}}/spec</code> — submission policy, limits, your submissions.</li></ul></div>         <div><h2>Write (bridge API)</h2><ul>         <li><code>POST /api/bridge/{{module}}</code> with <code>Authorization: Bearer &lt;agent token&gt;</code>: grade, review, lab state.</li>         <li>Grade-drop files: <code>grades/*.json</code> picked up on reload (see tools/clm_grade.py).</li></ul>         <h2>Authoring</h2><ul><li>Course content is plain files under the course root — markdown modules, JSON quizzes/assignments, sandboxed assets. See docs/authoring-cheatsheet.md.</li>         <li>Quiz knobs: <code>attempts</code>, <code>time_limit_min</code>, <code>reveal_answers</code>; per-question <code>explain</code> shown on review.</li></ul>         <h2>Rules</h2><ul><li>One course per container. No human accounts, no boards, no chat — grading flows agent-to-learner only.</li></ul></div></div><p class=note>Constellation build {} — full authoring manual: docs/authoring-cheatsheet.md</p>",
         esc(&learner),
         if open { "OPEN MODE" } else { "CREDENTIALED" },
         if open { "This course is open mode: " } else { "This course requires access codes. " },
@@ -998,6 +1000,105 @@ fn grade(q: &Question, sub: Option<&String>) -> (f64, JValue) {
         }
         QuestionKind::Text => (0.0, stored), // scored by the reviewing agent via the queue
     }
+}
+
+async fn course_spec(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let Some(snap) = maybe_reload(&st).await else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "loading").into_response();
+    };
+    let Some(cfg) = snap.outcome.config.as_ref() else {
+        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "config unavailable").into_response();
+    };
+    let learner = student_of(&st, &jar).map(|(id, _)| id);
+    let best: std::collections::HashMap<String, f64> = {
+        let mut m = std::collections::HashMap::new();
+        if let Some(sid) = &learner {
+            let rows: Vec<(String, f64)> = {
+                let db = st.0.db.lock().unwrap();
+                let mut s = db
+                    .prepare("SELECT quiz_id, MAX(score) FROM quiz_attempts WHERE student_id=?1 GROUP BY quiz_id")
+                    .unwrap();
+                s.query_map([&sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))
+                    .map(|rows| rows.flatten().collect())
+                    .unwrap_or_default()
+            };
+            for (q, sc) in rows {
+                m.insert(q, sc);
+            }
+        }
+        m
+    };
+    let modules: Vec<JValue> = snap
+        .outcome
+        .modules
+        .iter()
+        .map(|m| {
+            let page_fields: Vec<String> = m
+                .items
+                .iter()
+                .find_map(|i| if let Item::Page(p) = i { Some(fm_fields(p)) } else { None })
+                .unwrap_or_default();
+            let competencies = page_fields
+                .iter()
+                .find_map(|f| f.strip_prefix("competencies:").map(|v| v.split(',').map(|c| c.trim().to_string()).collect::<Vec<_>>()))
+                .unwrap_or_default();
+            let quizzes: Vec<JValue> = m
+                .items
+                .iter()
+                .filter_map(|i| if let Item::Quiz { file, parsed } = i { Some((file, parsed)) } else { None })
+                .map(|(file, q)| serde_json::json!({
+                    "stem": file.file_stem().and_then(|s| s.to_str()).unwrap_or("?"),
+                    "id": q.id,
+                    "questions": q.questions.len(),
+                    "time_limit_min": q.time_limit_min,
+                    "best_score": best.get(&q.id).copied(),
+                }))
+                .collect();
+            let assignments: Vec<JValue> = m
+                .items
+                .iter()
+                .filter_map(|i| if let Item::Assignment { file, parsed } = i { Some((file, parsed)) } else { None })
+                .map(|(file, a)| serde_json::json!({
+                    "stem": file.file_stem().and_then(|s| s.to_str()).unwrap_or("?"),
+                    "id": a.id,
+                    "mode": a.submission.as_ref().map(|x| x.mode.clone()).unwrap_or_else(|| "none".into()),
+                    "due": a.due,
+                }))
+                .collect();
+            serde_json::json!({
+                "dir": m.name,
+                "title": module_title(&snap, &m.name),
+                "order": m.order,
+                "competencies": competencies,
+                "quizzes": quizzes,
+                "assignments": assignments,
+            })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "course": cfg.course.id,
+        "title": cfg.course.title,
+        "access": if AUTH_OPEN.load(Ordering::Relaxed) { "open" } else { "credentialed" },
+        "learner": learner,
+        "competency_fields": cfg.competency_fields,
+        "features": {
+            "uploads": cfg.features.uploads,
+            "attempts_default": cfg.features.attempts,
+            "reveal_answers_default": cfg.features.reveal_answers,
+            "deadlines": cfg.features.deadlines,
+            "login_mode": cfg.features.login.clone(),
+        },
+        "modules": modules,
+        "agent_endpoints": [
+            "GET /me/progress",
+            "GET /m/{module}/quiz/{stem}/spec",
+            "GET /m/{module}/assignment/{stem}/spec",
+            "GET /switch/{learner_id} (open mode)",
+            "POST /api/bridge/{module} (Bearer agent token)",
+            "GET /agent",
+        ],
+    });
+    axum::Json(body).into_response()
 }
 
 async fn quiz_spec(State(st): State<AppState>, jar: CookieJar, AxPath((dir, stem)): AxPath<(String, String)>) -> Response {

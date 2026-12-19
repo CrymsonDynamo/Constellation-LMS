@@ -103,6 +103,7 @@ Students take quizzes at `/m/{module}/quiz/{stem}`; results, attempt counts and
 best scores show on the dashboard. Text answers queue in `review_queue` (kind
 `text_answer`); bridge calls land as `complete`/`bridge grade`/`bridge review` rows.
 
+- `GET /spec` — entire course as JSON: module list with quiz/assignment stems, question counts, time limits, competencies, feature flags, plus your per-quiz best scores overlaid.
 - `GET /switch/{learner_id}` — open-mode learner selection for agents (no credentials); credentialed courses reply 403.
 - `GET /agent` — in-container reference page listing every endpoint above plus the bridge write API.
 

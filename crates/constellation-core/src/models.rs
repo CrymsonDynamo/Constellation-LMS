@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub type Json = serde_json::Value;
 
@@ -37,7 +37,7 @@ pub struct Features {
     pub reveal_answers: Option<String>, // quiz review default: always | after_last | never
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CompetencyField {
     pub id: String,
     #[serde(default)]
