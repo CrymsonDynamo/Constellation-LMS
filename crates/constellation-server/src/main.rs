@@ -2890,11 +2890,11 @@ table.qdetail td.sc,table.qdetail th:last-child{text-align:right}
 .qchip:hover{color:var(--tx)}
 .qchip.done{border-bottom-color:var(--gold);color:var(--tx);background:#f7f2f1}
 #quiztime{font-variant-numeric:tabular-nums}
-.rail{position:sticky;top:70px;border-right:1px solid var(--line);min-height:64vh;padding:24px 0 20px;display:flex;flex-direction:column}
+.rail{position:fixed;top:56px;bottom:0;left:0;width:184px;border-right:1px solid var(--line);padding:24px 0 20px;display:flex;flex-direction:column;background:var(--bg);z-index:6;overflow-y:auto}
 .rail a{display:block;padding:10px 20px;color:#4b5a6b;font-size:13.5px;border-left:2px solid transparent}
 .rail a:hover{color:var(--tx);text-decoration:none;background:#e9edf2}
 .rail a.on{color:#101a26;font-weight:600;border-left-color:var(--gold);background:#f6e9e7}
-main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;align-items:start;max-width:1180px}
+main.hasrail{display:block;max-width:1180px;margin:22px 14px 60px 210px;padding:24px 0 60px}
 .content{min-width:0}
 .modtop{display:flex;align-items:baseline;justify-content:space-between;gap:20px;flex-wrap:wrap}
 .jump{font-size:12.5px;color:var(--dim);margin:14px 0 0}
@@ -2934,7 +2934,8 @@ main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;ali
 .limitnote{color:#5c4a47;font-size:13px;border-left:3px solid var(--gold2);background:#fdf1ef;padding:6px 12px;margin:18px 0 4px}
 .mstat.done{color:var(--grn)}.mstat.pend{color:#8a6d1a}
 @media (max-width:800px){main.hasrail{grid-template-columns:1fr;gap:0}
-  .rail{position:sticky;top:56px;z-index:15;background:var(--bg);flex-direction:row;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:0 4px;margin-bottom:18px}
+  .rail{position:static;top:auto;z-index:15;background:var(--bg);flex-direction:row;width:auto;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:0 4px;margin-bottom:18px}
+  main.hasrail{margin:22px auto}
   .rail a{border-left:0;border-bottom:2px solid transparent;padding:10px 14px}
   .rail a.on{border-left:0;border-bottom-color:var(--gold)}}
 .lchip{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#8ea4c0;border:0;border-bottom:1px solid #46586f;padding:3px 2px}
@@ -2961,7 +2962,7 @@ input[type=number]{width:180px}
 .takeaway{border:1px solid var(--line);border-left:3px solid var(--grn);background:#fff;padding:12px 16px;margin:18px 0 26px;font-size:13.5px;color:var(--dim)}
 .takeaway strong{color:var(--tx)}
 /* dashboard: night sky + constellation (own tokens, stays dark) */
-.sky{position:relative;overflow:hidden;width:100%;box-sizing:border-box;min-height:470px;color:var(--skytx);background:radial-gradient(125% 95% at 50% 40%,rgba(0,0,0,0) 48%,rgba(0,0,0,0.60) 100%),radial-gradient(38% 16% at 16% 22%,rgba(122,152,228,0.035) 0%,rgba(0,0,0,0) 70%),radial-gradient(30% 13% at 74% 12%,rgba(150,130,210,0.03) 0%,rgba(0,0,0,0) 70%),linear-gradient(112deg,rgba(0,0,0,0) 32%,rgba(168,192,248,0.045) 44%,rgba(196,212,255,0.06) 50%,rgba(126,156,222,0.03) 57%,rgba(0,0,0,0) 68%),radial-gradient(46% 20% at 22% 58%,rgba(250,152,62,0.20) 0%,rgba(190,102,52,0.09) 34%,rgba(0,0,0,0) 66%),radial-gradient(38% 16% at 76% 64%,rgba(236,132,58,0.15) 0%,rgba(154,84,46,0.06) 32%,rgba(0,0,0,0) 62%),radial-gradient(78% 13% at 50% 68%,rgba(244,142,60,0.10) 0%,rgba(120,70,40,0.04) 40%,rgba(0,0,0,0) 70%),linear-gradient(180deg,#000000 0%,#02040c 38%,#050b16 64%,#081120 86%,#0a1624 100%);padding:20px 0 0;border-bottom:3px solid var(--gold);}
+.sky{position:relative;overflow:hidden;width:100%;box-sizing:border-box;margin:0 14px 0 210px;min-height:470px;color:var(--skytx);background:radial-gradient(125% 95% at 50% 40%,rgba(0,0,0,0) 48%,rgba(0,0,0,0.60) 100%),radial-gradient(38% 16% at 16% 22%,rgba(122,152,228,0.035) 0%,rgba(0,0,0,0) 70%),radial-gradient(30% 13% at 74% 12%,rgba(150,130,210,0.03) 0%,rgba(0,0,0,0) 70%),linear-gradient(112deg,rgba(0,0,0,0) 32%,rgba(168,192,248,0.045) 44%,rgba(196,212,255,0.06) 50%,rgba(126,156,222,0.03) 57%,rgba(0,0,0,0) 68%),radial-gradient(46% 20% at 22% 58%,rgba(250,152,62,0.20) 0%,rgba(190,102,52,0.09) 34%,rgba(0,0,0,0) 66%),radial-gradient(38% 16% at 76% 64%,rgba(236,132,58,0.15) 0%,rgba(154,84,46,0.06) 32%,rgba(0,0,0,0) 62%),radial-gradient(78% 13% at 50% 68%,rgba(244,142,60,0.10) 0%,rgba(120,70,40,0.04) 40%,rgba(0,0,0,0) 70%),linear-gradient(180deg,#000000 0%,#02040c 38%,#050b16 64%,#081120 86%,#0a1624 100%);padding:20px 0 0;border-bottom:3px solid var(--gold);}
 .forest{position:absolute;left:0;right:0;bottom:0;width:100%;height:170px;display:block;z-index:3;}
 .forest svg{display:block;width:100%;height:100%;}
 .grain{position:absolute;inset:0;z-index:2;pointer-events:none;opacity:.055;mix-blend-mode:screen;background-image:url('data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27160%27 height=%27160%27><filter id=%27n%27><feTurbulence type=%27fractalNoise%27 baseFrequency=%271.15%27 numOctaves=%273%27 stitchTiles=%27stitch%27/><feComponentTransfer><feFuncR type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncG type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/><feFuncB type=%27linear%27 slope=%271.2%27 intercept=%27-0.38%27/></feComponentTransfer></filter><rect width=%27160%27 height=%27160%27 filter=%27url(%23n)%27/></svg>');}
@@ -3001,6 +3002,7 @@ main.onempty{margin-top:0;position:relative;z-index:2;}
 .scroll-hint{color:#68788c;font-size:11px;margin-top:8px;letter-spacing:.08em}
 .radarcol{border:1px solid #ccd4de;background:#fff;padding:14px 16px;box-shadow:0 1px 3px rgba(22,33,46,.07)}.radarcol svg{width:100%;height:auto}
 @media (max-width:860px){.dashgrid{grid-template-columns:1fr}.feed{max-height:none}}
+@media (max-width:800px){.sky{margin:0}}
 @media (prefers-reduced-motion:reduce){.stars i,.starsx,.shooters i,.star .spark,.star .core{animation:none}}
   .entry.litlink{border-left-color:#275b96;background:#eef4fb;box-shadow:inset 0 0 0 1px #b9d0e8}
 "###;
