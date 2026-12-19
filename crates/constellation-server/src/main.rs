@@ -514,21 +514,25 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
         payload = Some(serde_json::json!({"concepts": out_c, "links": out_l}));
     }
 
-    // ---------- hero: night sky + constellation ----------
+    // ---------- hero: full-bleed night sky (outside main) ----------
+    body.insert_str(0, "</main>");
     body.push_str("<section class=sky aria-label=\"learning constellation\">");
-    body.push_str("<div class=stars id=stars></div><div class=shooters id=shooters></div>");
+    body.push_str("<div class=stars id=stars></div><div class=shooters id=shooters></div><div class=forest id=forest></div>");
     body.push_str(&format!(
-        "<div class=sky-head><span class=kicker>{}</span><h1>{}</h1></div>",
-        esc(cfg.course.term.as_deref().unwrap_or("self-paced")),
-        esc(&cfg.course.title)
+        "<div class=sky-head><h1 class=coursetitle>{}</h1>{}</div>",
+        esc(&cfg.course.title),
+        if AUTH_OPEN.load(Ordering::Relaxed) {
+            String::new()
+        } else {
+            "<form method=post action=/logout class=signout><button class=linkbtn>sign out</button></form>".to_string()
+        }
     ));
     body.push_str("<div id=constel></div>");
     if payload.is_none() {
         body.push_str("<p class=empty-map>The agent has not plotted the concept map yet — add <code>config/concepts.json</code>.</p>");
     }
-    body.push_str("</section>");
-
     // ---------- lower grid: coursework feed (left) + radar (right) ----------
+    body.push_str("</section><main>");
     body.push_str("<div class=dashgrid><section class=feedwrap>");
     body.push_str("<div class=sec-label>COURSEWORK</div>");
 
@@ -1478,7 +1482,7 @@ fn radar_svg(axes: &[(String, f64)]) -> String {
     for (i, (label, mastery)) in axes.iter().enumerate() {
         let (x, y) = pt(i, r);
         svg.push_str(&format!(r##"<line x1="{cx}" y1="{cy}" x2="{x:.1}" y2="{y:.1}" stroke="#1e293b"/>"##));
-        let (lx, ly) = pt(i, r + 26.0);
+        let (lx, ly) = pt(i, r + 26.0); let ly = ly.max(14.0);
         let ly2 = ly + 15.0;
         svg.push_str(&format!(
             r##"<text x="{lx:.1}" y="{ly:.1}" fill="#cbd5e1" font-size="13" text-anchor="middle">{}</text>"##,
@@ -1494,7 +1498,7 @@ fn radar_svg(axes: &[(String, f64)]) -> String {
             .iter()
             .enumerate()
             .map(|(i, (_, m))| {
-                let (x, y) = pt(i, r * m);
+                let (x, y) = pt(i, r * m.max(0.06));
                 format!("{:.1},{:.1} ", x, y)
             })
             .collect();
@@ -2051,7 +2055,8 @@ fn esc(s: &str) -> String {
 const SHELL_CSS: &str = r###"
 body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#0b1020;color:#c6d3e4;}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.05;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>")}
-nav{display:flex;gap:16px;align-items:center;padding:12px 22px;border-bottom:1px solid #1c2740;}
+nav{display:flex;gap:16px;align-items:center;padding:10px 26px;background:transparent;}
+.signout{display:inline;margin-left:14px}.linkbtn{background:none;border:0;color:#5f7599;font-size:12px;cursor:pointer;letter-spacing:.12em;text-transform:uppercase;padding:0}
 nav strong{color:#eef4ff}nav .course{color:#f5c563;font-weight:700;letter-spacing:.14em;text-transform:uppercase;font-size:12px}
 nav form{margin-left:auto}main{max-width:1160px;margin:22px auto;padding:0 22px;}
 a{color:#8fc4f0}h1{color:#f1f5f9}
@@ -2074,18 +2079,23 @@ iframe.embed{width:100%;height:340px;border:1px solid #1c2740;background:#000;}
 form label{display:block;margin:10px 0}input{background:#131d30;border:1px solid #24344f;color:#e2e8f0;padding:8px;width:260px;}
 button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:700;padding:7px 15px;cursor:pointer;letter-spacing:.04em;}
 /* dashboard: night sky + constellation */
-.sky{position:relative;overflow:hidden;border:1px solid #17223a;min-height:430px;background:radial-gradient(160% 62% at 50% 118%,rgba(235,150,80,0.15) 0%,rgba(176,102,64,0.09) 26%,rgba(74,84,118,0.05) 46%,rgba(0,0,0,0) 66%),radial-gradient(140% 80% at 50% 100%,rgba(40,72,112,0.10) 0%,rgba(18,34,58,0.05) 40%,rgba(0,0,0,0) 70%),radial-gradient(120% 90% at 22% 8%,#101a2e 0%,#0a111f 45%,#060a14 100%);padding:22px 0 10px;}
+.sky{position:relative;overflow:hidden;width:100%;box-sizing:border-box;min-height:520px;padding-top:20px;background:radial-gradient(150% 30% at 50% 88%,rgba(244,148,66,0.20) 0%,rgba(190,104,58,0.11) 24%,rgba(88,86,110,0.05) 42%,rgba(0,0,0,0) 60%),radial-gradient(120% 85% at 24% 6%,#0e1930 0%,#091020 48%,#04070f 100%);padding:18px 0 0;}
+.forest{position:absolute;left:0;right:0;bottom:0;width:100%;height:150px;display:block;z-index:1;}
+
+main{margin-top:16px}
 .stars,.shooters{position:absolute;inset:0;pointer-events:none;}
 .stars i{position:absolute;background:#dfe9ff;border-radius:50%;animation-name:tw;animation-iteration-count:infinite;animation-direction:alternate;animation-timing-function:ease-in-out;}
 @keyframes tw{from{opacity:.05}to{opacity:.7}}
-.shooters i{position:absolute;height:1px;background:linear-gradient(90deg,rgba(190,220,255,0),rgba(190,220,255,.85));animation:shoot linear forwards;}
-@keyframes shoot{0%{transform:translateX(-18vw) rotate(13deg);opacity:0}12%{opacity:.75}100%{transform:translateX(115vw) rotate(13deg);opacity:0}}
+.shooters i{position:absolute;height:1px;background:linear-gradient(90deg,rgba(190,220,255,0),rgba(225,240,255,.9));transform-origin:0 50%;}
 .sky-head{position:relative;z-index:2;padding:0 26px}.kicker{text-transform:uppercase;letter-spacing:.24em;font-size:11px;color:#5f7599;}
-.sky h1{margin:2px 0 0;color:#eef4ff;font-weight:650}
+.sky h1{margin:2px 0 0;color:#eef4ff;font-weight:600;font-size:21px;letter-spacing:.02em}
 #constel{position:relative;z-index:2;padding:6px 14px 0}.csvg{width:100%;height:auto;display:block;}
-.edge{stroke:#3d5378;stroke-width:.22;stroke-dasharray:.8 .5;opacity:.9}.edge.lit{stroke:#7fa4d4;stroke-dasharray:none;stroke-width:.3;opacity:1}
+.edge{stroke:#42597e;stroke-width:.09;opacity:.8}.edge.lit{stroke:#8fb0da;stroke-width:.13;opacity:1}
   .star{cursor:pointer}.spark{fill:#1f2939}.star.part .spark{fill:#8aa2c0}.star.lit .spark{fill:#fff;filter:drop-shadow(0 0 1.1px rgba(200,225,255,.55))}
-  .lbl{fill:#8ea6c4;font-size:2.1px;letter-spacing:.06em;text-anchor:middle}.star.lit .lbl{fill:#e6eefb}
+  .star .core{fill:#101826}.star.part .core{fill:#a5b8d0}.star.lit .core{fill:#fff}
+@keyframes scint{0%,100%{opacity:1}19%{opacity:.68}37%{opacity:.96}55%{opacity:.78}73%{opacity:1}86%{opacity:.86}}
+.star.lit .spark,.star.lit .core,.star.part .spark{animation:scint var(--sd,4s) ease-in-out var(--sdl,0s) infinite}
+  .lbl{fill:#93a8c3;font-size:1.15px;letter-spacing:.045em;text-anchor:middle}.star.lit .lbl{fill:#e6eefb}
   .cpopup{position:fixed;z-index:9;background:#0e1728;border:1px solid #2c3f63;border-left:2px solid #f5c563;padding:8px 12px;max-width:280px;font-size:13px;line-height:1.5;color:#cfe0f5;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,.55);display:none}
   .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
   .entry.litlink{border-left-color:#8fc4f0;background:#12203a;box-shadow:inset 0 0 0 1px #2c3f63}
@@ -2102,7 +2112,7 @@ button{background:#f5c563;border:0;border-radius:4px;color:#14100a;font-weight:7
 .scroll-hint{color:#46586f;font-size:11px;margin-top:8px;letter-spacing:.08em}
 .radarcol{border:1px solid #1c2740;background:#0d1424;padding:14px 16px}.radarcol svg{width:100%;height:auto}
 @media (max-width:860px){.dashgrid{grid-template-columns:1fr}.feed{max-height:none}}
-@media (prefers-reduced-motion:reduce){.stars i,.shooters i{animation:none}}
+@media (prefers-reduced-motion:reduce){.stars i,.shooters i,.star .spark,.star .core{animation:none}}
 "###;
 
 const CONSTELLATION_JS: &str = r###"<script>
@@ -2110,24 +2120,63 @@ const CONSTELLATION_JS: &str = r###"<script>
   var stars=document.getElementById('stars');
   if(stars){var f=[];
     function st(x,y,s,o,tw){var a='';if(tw){var d=(Math.random()*4+2.5).toFixed(2),de=(Math.random()*6).toFixed(2);a=';animation-duration:'+d+'s;animation-delay:-'+de+'s';}
-      f.push('<i style="left:'+x.toFixed(2)+'%;top:'+y.toFixed(2)+'%;width:'+s+'px;height:'+s+'px;opacity:'+o.toFixed(2)+a+'"></i>');}
+      var r=Math.random(),col=r<0.84?'#e8effc':(r<0.91?'#cddcff':(r<0.96?'#ffe7cf':'#ffd9a8'));
+      f.push('<i style="left:'+x.toFixed(2)+'%;top:'+y.toFixed(2)+'%;width:'+s+'px;height:'+s+'px;background:'+col+';opacity:'+o.toFixed(2)+a+'"></i>');}
     var i;
-    for(i=0;i<250;i++)st(Math.random()*100,Math.pow(Math.random(),0.5)*100,Math.random()<0.75?0.8:1.2,0.05+Math.random()*0.32,Math.random()<0.4);
-    for(i=0;i<66;i++)st(Math.random()*100,Math.pow(Math.random(),0.45)*100,1.6,0.18+Math.random()*0.38,Math.random()<0.5);
-    for(i=0;i<18;i++)st(Math.random()*100,Math.random()*78,2.4,0.42+Math.random()*0.32,Math.random()<0.7);
-    for(i=0;i<80;i++)st(Math.random()*100,72+Math.random()*25,Math.random()<0.8?0.9:1.3,0.1+Math.random()*0.38,Math.random()<0.3);
+    for(i=0;i<420;i++)st(Math.random()*100,Math.pow(Math.random(),0.5)*100,0.5,0.06+Math.random()*0.28,Math.random()<0.35);
+    for(i=0;i<200;i++)st(Math.random()*100,Math.pow(Math.random(),0.45)*100,0.75,0.12+Math.random()*0.32,Math.random()<0.4);
+    for(i=0;i<40;i++)st(Math.random()*100,Math.pow(Math.random(),0.4)*100,1.05,0.22+Math.random()*0.35,Math.random()<0.55);
+    for(i=0;i<8;i++)st(Math.random()*100,Math.random()*70,1.4,0.4+Math.random()*0.28,Math.random()<0.8);
+    for(i=0;i<110;i++)st(Math.random()*100,62+Math.random()*24,0.55,0.14+Math.random()*0.36,Math.random()<0.3);
     stars.innerHTML=f.join('');}
+  var forest=document.getElementById('forest');
+  if(forest){var seed=1337;function rnd(){seed=(seed*1664525+1013904223)%4294967296;return seed/4294967296;}
+    var W=1200,H=150;
+    function pines(base,hmin,hmax,wmin,wmax,skew){
+      var d='M 0 '+H+' L 0 '+base+' ',x=0;
+      while(x<W){var h=hmin+rnd()*(hmax-hmin),w=wmin+rnd()*(wmax-wmin),tip=x+w/2,b2=base-rnd()*4;
+        var steps=3+Math.floor(rnd()*6);
+        d+='L '+tip.toFixed(1)+' '+(base-h).toFixed(1)+' ';
+        for(var k=steps;k>=1;k--){var t=k/steps,ww=w*t*(1+skew*t),yy=base-h+t*h;
+          d+='L '+(tip-ww/2).toFixed(1)+' '+(yy-h*0.045).toFixed(1)+' L '+tip.toFixed(1)+' '+(yy-h*0.10).toFixed(1)+' ';}
+        d+='L '+(x+w).toFixed(1)+' '+b2.toFixed(1)+' ';
+        x+=w*(0.55+rnd()*1.15)+rnd()*8;}
+      d+='L '+W+' '+base+' L '+W+' '+H+' Z';return d;}
+    var far='M 0 '+H+' L 0 76 ';
+    for(var x=0;x<W;x+=46){var hh=58+rnd()*26;far+='L '+(x+23).toFixed(1)+' '+hh.toFixed(1)+' L '+(x+38).toFixed(1)+' 78 ';}
+    far+='L '+W+' 76 L '+W+' '+H+' Z';
+    forest.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><path d="'+far+'" fill="#101b2e"/><path d="'+pines(96,12,34,8,16,0.26)+'" fill="#0b1322"/><path d="'+pines(108,20,58,11,24,0.34)+'" fill="#04070d"/><path d="'+pines(120,38,100,16,36,0.45)+'" fill="#000"/><rect x="0" y="120" width="'+W+'" height="30" fill="#000"/></svg>';
+  }
   var wrap=document.getElementById('shooters');
-  function shoot(){if(!wrap)return;
+  var sched=null,active=0;
+  function schedule(){if(sched)clearTimeout(sched);
+    sched=setTimeout(function(){sched=null;if(!document.hidden&&active<2)shoot();},4500+Math.random()*13000);}
+  document.addEventListener('visibilitychange',function(){if(document.hidden){if(sched){clearTimeout(sched);sched=null;}}else schedule();});
+  function shoot(){if(!wrap)return;active++;
     var el=document.createElement('i');
-    el.style.top=(6+Math.random()*38).toFixed(1)+'%';
-    var dur=1300+Math.random()*700;
-    el.style.width=(120+Math.random()*140).toFixed(0)+'px';
-    el.style.animationDuration=dur+'ms';
+    var dir=Math.random()<0.72?1:-1;
+    var ang=dir>0?(6+Math.random()*24):-(6+Math.random()*24);
+    var w=90+Math.random()*160,dur=1900+Math.random()*1300;
+    var skyH=wrap.clientHeight||420;
+    var y0=(4+Math.random()*34)/100*skyH;
+    el.style.width=w.toFixed(0)+'px';
+    el.style.left='0px';el.style.top=y0.toFixed(1)+'px';
+    var flip=dir<0?'scaleX(-1) ':'';
+    el.style.transform=flip+'rotate('+ang+'deg)';
     wrap.appendChild(el);
-    setTimeout(function(){el.remove();},dur+300);
-    setTimeout(shoot,11000+Math.random()*16000);}
-  setTimeout(shoot,4000+Math.random()*6000);
+    var rad=Math.abs(ang)*Math.PI/180;
+    var horizon=skyH*0.62;
+    var travel=window.innerWidth+2*w+80;
+    if(ang>0){var room=horizon-y0;travel=Math.min(travel,Math.max(120,room/Math.tan(rad)));}
+    var anim=el.animate([
+      {transform:flip+'rotate('+ang+'deg) translateX(0px)',opacity:0},
+      {transform:flip+'rotate('+ang+'deg) translateX('+(travel*0.16).toFixed(0)+'px)',opacity:0.9},
+      {transform:flip+'rotate('+ang+'deg) translateX('+(travel*0.62).toFixed(0)+'px)',opacity:0.6},
+      {transform:flip+'rotate('+ang+'deg) translateX('+travel.toFixed(0)+'px) scaleX(0.55)',opacity:0}
+    ],{duration:dur,easing:'cubic-bezier(.25,.55,.45,1)'});
+    anim.onfinish=function(){active--;el.remove();schedule();};
+    setTimeout(function(){if(active>0){}},dur+400);}
+  schedule();
   var feed=document.getElementById('feed'),nm=document.getElementById('nowmark');
   if(feed&&nm)feed.scrollTop=Math.max(0,nm.offsetTop-6);
   var C=window.CLM_C,host=document.getElementById('constel');
@@ -2152,12 +2201,20 @@ const CONSTELLATION_JS: &str = r###"<script>
   C.links.forEach(function(l){var a=byId[l[0]],b=byId[l[1]];if(!a||!b)return;
     var lit=(a.progress>=0.6&&b.progress>=0.25)?' lit':'';
     s+='<line class="edge'+lit+'" x1="'+a._x+'" y1="'+a._y+'" x2="'+b._x+'" y2="'+b._y+'"></line>';});
-  C.concepts.forEach(function(c){var p=c.progress,R=2.2+p*2.0,h=R*0.34,cls=p>=0.6?'star lit':(p>0?'star part':'star dim');
+  C.concepts.forEach(function(c){var p=c.progress,R=1.3+p*0.95,h=R*0.115,kk=R*0.14,cls=p>=0.6?'star lit':(p>0?'star part':'star dim');
     var open=c.href?('onclick="location.href=\''+c.href+'\'"'):'';
     var x=c._x,y=c._y;
     var d='M '+x+' '+(y-R).toFixed(2)+' L '+(x+h).toFixed(2)+' '+(y-h).toFixed(2)+' L '+(x+R).toFixed(2)+' '+y+' L '+(x+h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+x+' '+(y+R).toFixed(2)+' L '+(x-h).toFixed(2)+' '+(y+h).toFixed(2)+' L '+(x-R).toFixed(2)+' '+y+' L '+(x-h).toFixed(2)+' '+(y-h).toFixed(2)+' Z';
-    s+='<g class="'+cls+'" data-cid="'+c.id+'" '+open+'><path class="spark" d="'+d+'"></path>'
-      +'<text x="'+x+'" y="'+(y+R+3).toFixed(2)+'" class="lbl">'+c.label+'</text>'+'</g>';});
+    var d2=d.replace('M '+x+' ','M '),d3=d;
+    var rr=(R*0.58).toFixed(2),r3=(R*0.32).toFixed(2);
+    var mk=function(rad,rot,op,cls2,ad,adl){var dx=x,dy=y,r2=rad,hh=r2*0.115;
+      var p='M '+dx+' '+(dy-r2).toFixed(2)+' L '+(dx+hh).toFixed(2)+' '+(dy-hh).toFixed(2)+' L '+(dx+r2).toFixed(2)+' '+dy+' L '+(dx+hh).toFixed(2)+' '+(dy+hh).toFixed(2)+' L '+dx+' '+(dy+r2).toFixed(2)+' L '+(dx-hh).toFixed(2)+' '+(dy+hh).toFixed(2)+' L '+(dx-r2).toFixed(2)+' '+dy+' L '+(dx-hh).toFixed(2)+' '+(dy-hh).toFixed(2)+' Z';
+      return '<path class=\"'+cls2+'\" d=\"'+p+'\" transform=\"rotate('+rot.toFixed(1)+' '+x+' '+y+')\" opacity=\"'+op+'\"'+(ad?(' style=\"animation-duration:'+ad+'s;animation-delay:'+adl+'s\"'):'')+'></path>';};
+    var sd=(2.6+Math.random()*3.8).toFixed(2),sdl=(-Math.random()*6).toFixed(2);
+    var h1=hash(c.id),h2=hash(c.id+'#');
+    var r0=h1*90-45,r1=r0+25+h2*22,r2=r0-20-h1*17;
+    s+='<g class=\"'+cls+'\" data-cid=\"'+c.id+'\" '+open+' style=\"--sd:'+sd+'s;--sdl:'+sdl+'s\">'+mk(R,r0,1,'spark',0,0)+mk(R*0.62,r1,.5,'spark',(+sd*1.3).toFixed(2),(parseFloat(sdl)-0.9).toFixed(2))+mk(R*0.36,r2,.32,'spark',(+sd*1.6).toFixed(2),(parseFloat(sdl)-1.8).toFixed(2))+'<path class="core" d="'+x+' '+(y-kk).toFixed(2)+' L '+(x+kk).toFixed(2)+' '+y+' L '+x+' '+(y+kk).toFixed(2)+' L '+(x-kk).toFixed(2)+' '+y+' Z"></path>'
+      +'<text x="'+x+'" y="'+(y+R+1.9).toFixed(2)+'" class="lbl">'+c.label+'</text>'+'</g>';});
   host.innerHTML='<svg class="csvg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet">'+s+'</svg>';
   var pop=document.createElement('div');pop.className='cpopup';document.body.appendChild(pop);
   var gs=host.querySelectorAll('g.star');
@@ -2181,7 +2238,10 @@ const CONSTELLATION_JS: &str = r###"<script>
 </script>"###;
 
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
-    let nav = match student {
+    let nav = if body.starts_with("</main>") {
+        String::new() // dashboard: sky is the top of the page; no nav band
+    } else {
+    match student {
         Some(name) if AUTH_OPEN.load(Ordering::Relaxed) => format!(
             "<nav><strong>{}</strong><span class=course>Constellation</span></nav>",
             esc(name)
@@ -2191,6 +2251,7 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
             esc(name)
         ),
         None => "<nav><span class=course>Constellation</span></nav>".to_string(),
+    }
     };
     format!(
         "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{}</style></head><body>{}<main>{}</main></body></html>",
