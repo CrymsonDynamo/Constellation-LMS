@@ -499,8 +499,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
     body.push_str("<section class=sky aria-label=\"learning constellation\">");
     body.push_str("<div class=stars id=stars></div><div class=shooters id=shooters></div><div class=forest id=forest></div><div class=grain></div>");
     body.push_str(&format!(
-        "<div class=sky-head><h1 class=coursetitle>{}</h1>{}</div>",
-        esc(&cfg.course.title),
+        "<div class=sky-head>{}</div>",
         match student_of(&st, &jar) {
             Some((_, n)) if !n.is_empty() && n != "Class" => format!("<span class=\"lchip onsky\">{}</span>", esc(&n)),
             _ => String::new(),
@@ -974,62 +973,105 @@ async fn modules_page(State(st): State<AppState>, jar: CookieJar) -> Response {
         };
         rows.into_iter().map(|(a, status, sc, mx)| (a, (status, sc, mx))).collect()
     };
-    let mut body = String::from("<i data-nk=modules></i><h1>Modules</h1><p class=note>Everything this course serves, in delivery order.</p>");
-    for m in &snap.outcome.modules {
+    let jump: String = snap
+        .outcome
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(i, _m)| format!("<a href=\"#mod-{}\">Module {}</a>", i + 1, i + 1))
+        .collect::<Vec<_>>()
+        .join(" &middot; ");
+    let mut body = String::from(&format!(
+        "<i data-nk=modules></i><div class=modtop><h1>Modules</h1><div class=jump>Jump to: {}</div></div>",
+        jump
+    ));
+    const IC_QUIZ: &str = "<svg viewBox=\"0 0 16 16\" width=17 height=17 aria-hidden=true><path d=\"M2.5 1.5h8l3 3v10h-11z\" fill=none stroke=currentColor stroke-width=1.6/><path d=\"M10.5 1.5v3h3\" fill=none stroke=currentColor stroke-width=1.6/><path d=\"M5 9.5l2 2 4-4.5\" fill=none stroke=currentColor stroke-width=1.9/></svg>";
+    const IC_HW: &str = "<svg viewBox=\"0 0 16 16\" width=17 height=17 aria-hidden=true><rect x=2.5 y=2.5 width=11 height=12 fill=none stroke=currentColor stroke-width=1.6/><path d=\"M5.5 1.5h5v2.5h-5z\" fill=currentColor/><path d=\"M5 8.5h6M5 11.5h6\" stroke=currentColor stroke-width=1.5/><path d=\"M5 5.5h2\" stroke=currentColor stroke-width=1.5/></svg>";
+    const IC_PAGE: &str = "<svg viewBox=\"0 0 16 16\" width=17 height=17 aria-hidden=true><path d=\"M3 1.5h7L13 4.5v10H3z\" fill=none stroke=currentColor stroke-width=1.6/><path d=\"M10 1.5V4.5H13\" fill=none stroke=currentColor stroke-width=1.6/></svg>";
+    const IC_LAB: &str = "<svg viewBox=\"0 0 16 16\" width=17 height=17 aria-hidden=true><path d=\"M8 1.5l6 6.5-6 6.5-6-6.5z\" fill=none stroke=currentColor stroke-width=1.6/></svg>";
+    for (mi, m) in snap.outcome.modules.iter().enumerate() {
         let title = module_title(&snap, &m.name);
-        let n_pages = m.items.iter().filter(|i| matches!(i, Item::Page(_))).count();
-        let n_quiz = m.items.iter().filter(|i| matches!(i, Item::Quiz { .. })).count();
-        let n_hw = m.items.iter().filter(|i| matches!(i, Item::Assignment { .. })).count();
+        let n_items = m.items.len();
         body.push_str(&format!(
-            "<section class=modrow><a class=modt href=\"/m/{}\">{}</a><span class=modc>{} page{} · {} quiz{} · {} assignment{}</span>",
+            "<section class=modrow id=mod-{}><div class=mhead><span class=modic>{}</span><div class=mheadtxt>\
+             <a class=modt href=\"/m/{}\">Module {}</a>\
+             <span class=modsub>{} &middot; {} item{}</span></div></div><div class=moditems>",
+            mi + 1,
+            IC_LAB,
             esc(&m.name),
+            mi + 1,
             esc(&title),
-            n_pages,
-            if n_pages == 1 { "" } else { "s" },
-            n_quiz,
-            if n_quiz == 1 { "" } else { "es" },
-            n_hw,
-            if n_hw == 1 { "" } else { "s" }
+            n_items,
+            if n_items == 1 { "" } else { "s" }
         ));
-        for item in &m.items {
+        for (ii, item) in m.items.iter().enumerate() {
+            let num = format!("{}.{}", mi + 1, ii + 1);
             match item {
                 Item::Quiz { file, parsed } => {
                     let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    let pts: f64 = parsed.questions.iter().map(|q| q.max.unwrap_or(1.0)).sum();
                     let stat = match quiz_stats.get(&parsed.id) {
                         Some((n, sc, mx)) => {
-                            let label = if *n == 1 { "1 attempt".to_string() } else { format!("{} attempts", n) };
                             let cls = if *sc <= 0.0 { "zero" } else { "done" };
-                            format!("<span class=\"mstat {}\">{} · {:.1}/{:.0}</span>", cls, label, sc, mx)
+                            format!("<span class=\"rstat {}\">{} attempt{} &middot; {:.1}/{:.0}</span>", cls, n, if *n == 1 { "" } else { "s" }, sc, mx)
                         }
-                        None => "<span class=mstat>not attempted</span>".to_string(),
+                        None => "<span class=rstat>not attempted</span>".to_string(),
                     };
                     body.push_str(&format!(
-                        "<div class=modi><span class=mtype>QUIZ</span><a href=\"/m/{}/quiz/{}\">{}</a>{}</div>",
+                        "<div class=modi><span class=ritem>{}</span><span class=\"ic icq\">{}</span>\
+                         <a href=\"/m/{}/quiz/{}\">{} quiz</a>\
+                         <span class=rdue></span><span class=rpts>{} pts</span>{}</div>",
+                        num,
+                        IC_QUIZ,
                         esc(&m.name),
                         esc(stem),
                         esc(&humanize_slug(&parsed.id)),
+                        format!("{:.0}", pts),
                         stat
                     ));
                 }
                 Item::Assignment { file, parsed } => {
                     let stem = file.file_stem().and_then(|x| x.to_str()).unwrap_or(&parsed.id);
+                    let (due_text, overdue_flag) = match parsed.due.as_deref() {
+                        Some(d) => {
+                            let f = fmt_due(d);
+                            (format!("Due {}", esc(&f)), iso_to_epoch(d).map(|t| t < now_ts()).unwrap_or(false))
+                        }
+                        None => (String::new(), false),
+                    };
                     let stat = match sub_stats.get(&parsed.id) {
-                        Some((_status, Some(sc), Some(mx))) => format!("<span class=mstat done>graded {:.1}/{:.0}</span>", sc, mx),
-                        Some((status, _, _)) => format!("<span class=mstat pend>{}</span>", esc(status)),
-                        None => "<span class=mstat>no submission</span>".to_string(),
+                        Some((_status, Some(sc), Some(mx))) => format!("<span class=rstat done>graded {:.1}/{:.0}</span>", sc, mx),
+                        // (fallthrough handles status-only rows below)
+                        Some((status, _, _)) => format!("<span class=rstat pend>{}</span>", esc(status)),
+                        None => "<span class=rstat>no submission</span>".to_string(),
                     };
                     body.push_str(&format!(
-                        "<div class=modi><span class=mtype>ASSIGNMENT</span><a href=\"/m/{}/assignment/{}\">{}</a>{}</div>",
+                        "<div class=modi><span class=ritem>{}</span><span class=\"ic ich\">{}</span>\
+                         <a href=\"/m/{}/assignment/{}\">{}</a>\
+                         <span class=\"rdue{}\">{}</span><span class=rpts>{}</span>{}</div>",
+                        num,
+                        IC_HW,
                         esc(&m.name),
                         esc(stem),
                         esc(parsed.title.as_deref().unwrap_or(&parsed.id)),
+                        if overdue_flag { " overdue" } else { "" },
+                        due_text,
+                        sub_stats.get(&parsed.id).and_then(|(_, _, mx)| *mx).map(|mx| format!("{:.0} pts", mx)).unwrap_or_default(),
                         stat
                     ));
                 }
-                _ => {}
+                Item::Page(pg) => {
+                    body.push_str(&format!(
+                        "<div class=modi><span class=ritem>{}</span><span class=\"ic icp\">{}</span><a href=\"/m/{}\">{}</a></div>",
+                        num,
+                        IC_PAGE,
+                        esc(&m.name),
+                        esc(&pg.title)
+                    ));
+                }
             }
         }
-        body.push_str("</section>");
+        body.push_str("</div></section>");
     }
     Html(page_shell("Modules", Some(&name), &body)).into_response()
 }
@@ -2719,8 +2761,8 @@ const SHELL_CSS: &str = r###"
 :root{--bg:#f3f5f8;--panel:#ffffff;--panel2:#e9edf2;--line:#d9dfe7;--line2:#b9c3cf;
 --tx:#16212e;--dim:#4b5a6b;--faint:#69788c;--gold:#c23b2c;--gold2:#a5301f;--grn:#1d7a4f;--red:#b3271e;--lnk:#275b96;
 --skytx:#dbe6f2;--skydim:#93a8c4;--skyfaint:#6f83a1;--skyacc:#f5c563;--skyacc2:#e0a94b;}
-body{margin:0;font:15px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--tx);}
-nav{border-bottom:3px solid var(--gold);background:#1d2735;}
+body{margin:0;font:15px/1.65 system-ui,sans-serif;background:var(--bg);color:var(--tx);padding-top:56px;}
+nav{position:fixed;top:0;left:0;right:0;z-index:20;border-bottom:3px solid var(--gold);background:#1d2735;}
 .navin{max-width:1080px;margin:0 auto;padding:11px 22px;display:flex;align-items:center;gap:14px;}
 nav strong{color:#f4f8ff;font-size:14.5px;letter-spacing:.01em}
 nav .tag{font:10.5px ui-monospace,monospace;color:#8ea4c0;letter-spacing:.14em;text-transform:uppercase;border:0;border-bottom:1px solid #46586f;padding:2px 2px;}
@@ -2848,13 +2890,36 @@ table.qdetail td.sc,table.qdetail th:last-child{text-align:right}
 .qchip:hover{color:var(--tx)}
 .qchip.done{border-bottom-color:var(--gold);color:var(--tx);background:#f7f2f1}
 #quiztime{font-variant-numeric:tabular-nums}
-.rail{position:sticky;top:14px;border-right:1px solid var(--line);min-height:64vh;padding:24px 0 20px;display:flex;flex-direction:column}
+.rail{position:sticky;top:70px;border-right:1px solid var(--line);min-height:64vh;padding:24px 0 20px;display:flex;flex-direction:column}
 .rail a{display:block;padding:10px 20px;color:#4b5a6b;font-size:13.5px;border-left:2px solid transparent}
 .rail a:hover{color:var(--tx);text-decoration:none;background:#e9edf2}
 .rail a.on{color:#101a26;font-weight:600;border-left-color:var(--gold);background:#f6e9e7}
 main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;align-items:start;max-width:1180px}
 .content{min-width:0}
-.modrow{border-top:1px solid var(--line);padding:18px 0 6px;margin-top:14px}
+.modtop{display:flex;align-items:baseline;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.jump{font-size:12.5px;color:var(--dim);margin:14px 0 0}
+.jump a{color:var(--lnk)}
+.modrow{border-top:1px solid var(--line);padding:16px 0 6px;margin-top:14px}
+.mhead{display:flex;align-items:flex-start;gap:12px;padding:6px 0 10px}
+.modic{color:#5f6f81;margin-top:4px}
+.mheadtxt{display:flex;flex-direction:column;gap:2px}
+.modrow .modt{font-size:17px;font-weight:700;color:#101a26}
+.modsub{font-size:12px;color:var(--faint)}
+.moditems{border-left:2px solid #c9d2dc;margin-left:7px}
+.modi{display:flex;align-items:center;gap:10px;padding:9px 10px;border-bottom:1px solid #e8ecf1}
+.modi:last-child{border-bottom:0}
+.modi:hover{background:#eef1f5}
+.ritem{font:11.5px ui-monospace,monospace;color:#5f6f81;min-width:34px}
+.ic{color:#415062;display:inline-flex}
+.icq{color:#275b96}.ich{color:#1d7a4f}.icp{color:#68788c}.icl{color:#8a6d1a}
+.modi > a{flex:1 1 auto;min-width:0;color:#1d2b3a;font-weight:500;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modi > a:hover{color:var(--gold2)}
+.rmeta{font-size:12px;color:#5c6b7d;white-space:nowrap}
+.rdue{font-size:12px;color:#5c6b7d;min-width:158px;text-align:right;white-space:nowrap}
+.rdue.overdue{color:var(--red);font-weight:600}
+.rpts{font-size:12px;color:#5c6b7d;min-width:64px;text-align:right;white-space:nowrap}
+.rdue.overdue{color:var(--red);font-weight:600}
+.rstat{font-size:11.5px;color:#5c6b7d;white-space:nowrap;min-width:130px;text-align:right}
 .modrow:first-of-type{border-top:0;margin-top:6px}
 .modt{font-size:16.5px;font-weight:650;color:#101a26}
 .modt:hover{text-decoration:underline;text-underline-offset:3px}
@@ -2869,7 +2934,7 @@ main.hasrail{display:grid;grid-template-columns:178px minmax(0,1fr);gap:28px;ali
 .limitnote{color:#5c4a47;font-size:13px;border-left:3px solid var(--gold2);background:#fdf1ef;padding:6px 12px;margin:18px 0 4px}
 .mstat.done{color:var(--grn)}.mstat.pend{color:#8a6d1a}
 @media (max-width:800px){main.hasrail{grid-template-columns:1fr;gap:0}
-  .rail{position:static;flex-direction:row;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:0 4px;margin-bottom:18px}
+  .rail{position:sticky;top:56px;z-index:15;background:var(--bg);flex-direction:row;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:0 4px;margin-bottom:18px}
   .rail a{border-left:0;border-bottom:2px solid transparent;padding:10px 14px}
   .rail a.on{border-left:0;border-bottom-color:var(--gold)}}
 .lchip{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#8ea4c0;border:0;border-bottom:1px solid #46586f;padding:3px 2px}
@@ -2919,7 +2984,7 @@ main.onempty{margin-top:0;position:relative;z-index:2;}
 @keyframes scint{0%,100%{opacity:1}19%{opacity:.68}37%{opacity:.96}55%{opacity:.78}73%{opacity:1}86%{opacity:.86}}
 .star.lit .spark,.star.lit .core,.star.part .spark{animation:scint var(--sd,4s) ease-in-out var(--sdl,0s) infinite}
   .lbl{fill:#e2ecf9;font-size:1.3px;letter-spacing:.05em;text-anchor:middle;font-weight:500}.star.lit .lbl{fill:#ffffff}
-  .cpopup{position:fixed;z-index:9;background:#0e1728;border:1px solid #2c3f63;border-left:2px solid #f5c563;padding:8px 12px;max-width:280px;font-size:13px;line-height:1.5;color:#cfe0f5;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,.55);display:none}
+  .cpopup{position:fixed;z-index:30;background:#0e1728;border:1px solid #2c3f63;border-left:2px solid #f5c563;padding:8px 12px;max-width:280px;font-size:13px;line-height:1.5;color:#cfe0f5;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,.55);display:none}
   .ppmeta{color:#7f92ad;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase}
   .empty-map{position:relative;z-index:2;color:var(--skydim);padding:10px 26px 0}
 .dashwrap{background:var(--bg);}
@@ -3185,7 +3250,6 @@ fn course_rail(navkey: &str) -> String {
     link("/", "home", "Home")
         + &link("/modules", "modules", "Modules")
         + &link("/radar", "grades", "Grades")
-        + &link("/agent", "agent", "Console")
 }
 
 fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
@@ -3202,9 +3266,7 @@ fn page_shell(title: &str, student: Option<&str>, body: &str) -> String {
         course_rail(&navkey)
     };
     let main_open = if rail_links.is_empty() { "<main>".to_string() } else { "<main class=hasrail>".to_string() };
-    let nav = if body.starts_with("</main>") {
-        String::new() // dashboard: sky is the top of the page; no nav band
-    } else {
+    let nav = {
     let learner_chip = match student {
         Some(n) if !n.is_empty() && n != "Class" => format!("<span class=lchip>{}</span>", esc(n)),
         _ => String::new(),
