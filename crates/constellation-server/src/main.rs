@@ -742,7 +742,7 @@ async fn dashboard(State(st): State<AppState>, jar: CookieJar) -> Response {
                 .collect::<Vec<_>>(),
         );
         body.push_str(&svg);
-        body.push_str("<p class=note><a href=/radar>field table &rarr;</a></p>");
+        body.push_str("<p class=note><a href=/radar#rollup>field table &rarr;</a></p>");
     } else {
         body.push_str("<p class=note>No competency fields configured.</p>");
     }
@@ -2183,7 +2183,7 @@ async fn radar_page(State(st): State<AppState>, jar: CookieJar) -> Response {
         rows
     };
     if !rollup.is_empty() {
-        body.push_str("<h2>Grade rollup</h2><table class=qdetail style='max-width:760px'><tr><th>item</th><th>kind</th><th>standing</th><th style='text-align:right'>score</th></tr>");
+        body.push_str("<h2 id=rollup>Grade rollup</h2><table class=qdetail style='max-width:760px'><tr><th>item</th><th>kind</th><th>standing</th><th style='text-align:right'>score</th></tr>");
         for (item, kind, tag, val) in &rollup {
             body.push_str(&format!(
                 "<tr><td>{}</td><td><span class=mtype>{}</span></td><td class=ans>{}</td><td class=sc>{}</td></tr>",
